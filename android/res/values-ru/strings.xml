@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="hint">Нажми на ПК «⚙ &gt; Приложение и ПК &gt; Подключить планшет» и наведи камеру на код из шага 2.</string>
+    <string name="cancel">Отмена</string>
+    <string name="no_permission">Для сканирования нужна камера. Ссылку можно ввести и вручную.</string>
+    <string name="camera_failed">Не удалось открыть камеру. Ссылку можно ввести и вручную.</string>
+    <string name="wrong_code">Это не тот код. Возьми код из шага 2.</string>
+    <string name="no_webview">Raku Deck нужен «Android System WebView». Установи или включи его в Play Маркете.</string>
+</resources>

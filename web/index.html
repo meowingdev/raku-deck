@@ -1,0 +1,403 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#000000">
+<title>Raku Deck</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32' stroke-width='4' stroke-linecap='round'><rect width='32' height='32' rx='7'/><path stroke='%232fd6c8' d='M8 18v6'/><path stroke='%23ff8a4c' d='M16 11v13'/><path stroke='%235b8cff' d='M24 20v4'/><path stroke='%23fff' d='M7 17h2M15 10h2M23 19h2'/></svg>">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="bg" aria-hidden="true" hidden><img id="bgimg" alt="" hidden><video id="bgvideo" muted loop playsinline disablepictureinpicture hidden></video><i></i></div>
+<header>
+  <nav role="tablist" aria-label="Bereiche">
+    <i id="pill"></i>
+    <button role="tab" data-view="live" aria-selected="true">Live</button>
+    <button role="tab" data-view="eq" aria-selected="false">Equalizer</button>
+    <button role="tab" data-view="obs" aria-selected="false">OBS</button>
+    <button role="tab" data-view="sounds" aria-selected="false">Sounds</button>
+    <button role="tab" data-view="system" aria-selected="false">System</button>
+  </nav>
+  <p id="onair" hidden><i></i><span></span></p>
+  <div class="tools">
+    <button id="update" class="primary" hidden>App aktualisieren</button>
+    <time id="clock"></time>
+    <button id="editdone" class="primary" hidden>Fertig</button>
+    <button id="edit" hidden></button>
+    <button id="opensettings"></button>
+  </div>
+</header>
+
+<main>
+  <section id="live" class="view">
+    <canvas id="wave" aria-hidden="true"></canvas>
+    <div class="mixer">
+      <div id="strips"><canvas id="levels" aria-hidden="true"></canvas></div>
+    </div>
+    <div class="deck">
+      <div id="pages" hidden></div>
+      <div id="tiles"></div>
+      <div id="folderfoot" hidden></div>
+    </div>
+  </section>
+
+  <section id="eq" class="view" hidden>
+    <div id="preamp"></div>
+    <div class="eqlist">
+      <div class="bar">
+        <h2>Presets</h2>
+      </div>
+      <p id="eqinfo" class="note"></p>
+      <div id="presets" class="grid"></div>
+      <h2 id="moretitle">Weitere Dateien im Ordner</h2>
+      <div id="more" class="grid"></div>
+    </div>
+  </section>
+
+  <section id="obs" class="view scroll" hidden>
+    <p id="obsinfo" class="note"></p>
+    <div id="obsbody">
+      <div id="outputs" class="grid"></div>
+      <h2>Szenen</h2>
+      <div id="scenes" class="grid"></div>
+      <h2>Ton</h2>
+      <div id="inputs" class="grid"></div>
+    </div>
+  </section>
+
+  <section id="sounds" class="view scroll" hidden>
+    <div class="bar">
+      <h2>Soundboard</h2>
+      <button id="stopsounds">Alle stoppen</button>
+    </div>
+    <p id="soundinfo" class="note"></p>
+    <p id="padinfo" class="note"></p>
+    <div id="soundgrid" class="grid"></div>
+    <h2 id="padtitle" hidden>Aus Soundpad</h2>
+    <div id="padgrid" class="grid"></div>
+  </section>
+
+  <section id="system" class="view scroll" hidden>
+    <div id="gauges"></div>
+    <div class="syscols">
+      <div><h2>Laufwerke</h2><div id="drives"></div></div>
+      <div><h2>Programme</h2><table id="programs"><thead><tr><th>Name</th><th>Prozessor</th><th>Speicher</th></tr></thead><tbody></tbody></table></div>
+    </div>
+    <p id="uptime" class="note"></p>
+  </section>
+</main>
+
+<div id="toast" role="status"></div>
+
+<div id="offline">
+  <label class="lang"></label>
+  <div class="logo" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
+  <p id="offtext">Verbinde mit dem PC …</p>
+  <div id="pairing" hidden>
+    <button id="discover" class="primary" hidden>Im Netzwerk suchen</button>
+    <div id="found"></div>
+    <button id="scan" class="primary">QR-Code scannen</button>
+    <form id="manual">
+      <label class="field">Oder Link vom PC eingeben <input id="link" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="http://192.168.…"></label>
+      <button>Verbinden</button>
+    </form>
+  </div>
+</div>
+
+<dialog id="pairbox">
+  <h2>Gerät möchte sich verbinden</h2>
+  <p id="pairwho"></p>
+  <p class="note">Erlaubst du es, kann das Gerät deine Tasten auslösen und Einstellungen ändern, bis du den Schlüssel änderst.</p>
+  <div class="row">
+    <span></span>
+    <button type="button" id="pairdeny">Ablehnen</button>
+    <button type="button" id="pairallow" class="primary">Erlauben</button>
+  </div>
+</dialog>
+
+<dialog id="connectbox">
+  <h2>Tablet verbinden</h2>
+  <p>Tablet und PC müssen im selben Netzwerk sein.</p>
+  <div class="steps">
+    <div>
+      <div class="qr" id="qrapk"></div>
+      <h3>1. App installieren</h3>
+      <p>Mit der Kamera des Android-Tablets scannen, APK laden und öffnen.</p>
+      <p class="url" id="apkurl"></p>
+    </div>
+    <div>
+      <div class="qr" id="qrlink"></div>
+      <h3>2. Verbinden</h3>
+      <p>In der App auf „QR-Code scannen“ tippen. Ohne App öffnet der Code Raku Deck im Browser.</p>
+      <p class="url" id="linkurl"></p>
+    </div>
+  </div>
+  <div id="ips"></div>
+  <p class="note">Code 2 enthält deinen geheimen Schlüssel. Zeig ihn nicht im Stream.</p>
+  <form method="dialog" class="row"><span></span><button>Schließen</button></form>
+</dialog>
+
+<dialog id="editor">
+  <form id="editform" method="dialog">
+    <div class="edhead">
+      <h2>Taste bearbeiten</h2>
+      <span></span>
+      <button type="button" id="cancel" class="quiet">Abbrechen</button>
+      <button type="submit" class="primary">Speichern</button>
+    </div>
+    <div class="edtop">
+      <div id="preview" inert></div>
+      <div class="edmeta">
+        <label class="field">Name <input name="label" required maxlength="40"></label>
+        <fieldset><legend>Farbe</legend><div id="colors"></div></fieldset>
+        <label class="switch"><input type="checkbox" name="visible"><i></i>Auf dem Deck anzeigen</label>
+      </div>
+    </div>
+    <div class="card">
+      <h3>Was die Taste tut</h3>
+      <input type="search" id="actionsearch" placeholder="Aktion suchen" autocomplete="off">
+      <label class="field">Aktion <select name="type"></select></label>
+      <div id="fields"></div>
+    </div>
+    <div class="card">
+      <h3>Symbol</h3>
+      <input type="search" id="iconsearch" placeholder="Symbol suchen" autocomplete="off">
+      <div id="icons"></div>
+    </div>
+    <div class="card">
+      <h3>Bild</h3>
+      <div id="picture">
+        <p id="imagenote" class="note" role="status"></p>
+        <div class="row">
+          <button type="button" id="pickimage">Bild wählen</button>
+          <button type="button" id="dropimage">Bild entfernen</button>
+        </div>
+        <input type="file" id="imagefile" accept="image/*" hidden>
+      </div>
+    </div>
+    <div class="card">
+      <h3>Platz</h3>
+      <label class="field">Seite <input name="page" list="pagelist" maxlength="20" placeholder="leer = erste Seite" autocomplete="off"></label>
+      <datalist id="pagelist"></datalist>
+      <div class="row">
+        <button type="button" id="left">Nach vorn</button>
+        <button type="button" id="right">Nach hinten</button>
+        <button type="button" id="duplicate">Duplizieren</button>
+        <button type="button" id="remove">Löschen</button>
+      </div>
+    </div>
+  </form>
+</dialog>
+<dialog id="settings">
+  <aside id="setside">
+    <div class="sidehead"><h2>Einstellungen</h2><button type="button" id="setclose" class="quiet">Fertig</button></div>
+    <label class="search"><input type="search" id="setsearch" placeholder="Einstellung suchen" autocomplete="off"></label>
+    <div id="setnav">
+      <button type="button" data-set="audio" data-icon="headset">Audio</button>
+      <button type="button" data-set="soundboard" data-icon="music">Soundboard</button>
+      <button type="button" data-set="bleep" data-icon="bleep">Auspiepen</button>
+      <button type="button" data-set="eq" data-icon="sliders">Equalizer</button>
+      <button type="button" data-set="obs" data-icon="record">OBS und Clips</button>
+      <button type="button" data-set="deck" data-icon="app">Deck</button>
+      <button type="button" data-set="look" data-icon="gallery">Aussehen</button>
+      <button type="button" data-set="device" data-icon="monitor">Dieses Gerät</button>
+      <button type="button" data-set="system" data-icon="power">System</button>
+    </div>
+  </aside>
+  <div id="setmain">
+    <div class="setbar">
+      <button type="button" id="setback" class="quiet">← Zurück</button>
+      <span></span>
+      <button type="button" id="setdone" class="primary">Fertig</button>
+    </div>
+    <p id="setnone" class="note" hidden>Keine Einstellung gefunden.</p>
+
+    <section data-set="audio">
+      <h2>Audio</h2>
+      <p class="note">Welches Mikrofon und welcher Ausgang gemeint sind, und ob du dich selbst hörst.</p>
+      <div class="card">
+        <h3>Geräte</h3>
+        <label class="field">Mikrofon <select id="setmic"></select></label>
+        <label class="field">Ausgabe am Master-Regler <select id="setout"></select></label>
+      </div>
+      <div class="card">
+        <h3>Dich selbst hören</h3>
+        <p class="note">Du hörst dein Mikrofon auf deinen Kopfhörern. Ist das Raku-Mikrofon an, hörst du dich genau wie die anderen, mit Verzögerung und Piep. Nimm Kopfhörer, sonst pfeift es.</p>
+        <label class="switch"><input type="checkbox" id="setself"><i></i>Mich selbst hören</label>
+        <p id="selfinfo" class="note" role="status"></p>
+        <label class="field">Kopfhörer <select id="setselfout"></select></label>
+        <label class="field"><span>Lautstärke <output id="selfout"></output></span><input type="range" id="setselflevel" min="0" max="300" step="10"></label>
+      </div>
+    </section>
+
+    <section data-set="soundboard">
+      <h2>Soundboard</h2>
+      <p class="note">Wohin Sounds gespielt werden.</p>
+      <div class="card">
+        <h3>Wiedergabe</h3>
+<div id="padopts" hidden>
+    <label class="switch"><input type="checkbox" id="tomic"><i></i>Ins Mikrofon spielen (über Soundpad)</label>
+    <label class="switch" id="monitorbox"><input type="checkbox" id="monitor"><i></i>Selbst mithören</label>
+  </div>
+  <label id="devicebox" class="field" hidden>Zusätzlich ausgeben auf (nur ohne Mikrofon-Modus)
+    <select id="device"></select>
+  </label>
+  <button id="opensounds" hidden>Sounds-Ordner öffnen</button>
+      </div>
+    </section>
+
+    <section data-set="bleep">
+      <h2>Auspiepen</h2>
+      <p class="note">Halte die Taste „Auspiepen“ gedrückt. Ohne Raku-Mikrofon wird dein Mikrofon so lange stumm, einen Piep hört man dann nicht.</p>
+      <div class="card">
+        <h3>Raku-Mikrofon</h3>
+        <label class="switch"><input type="checkbox" id="setcensor"><i></i>Raku-Mikrofon: auch schon Gesagtes wegpiepen</label>
+<div id="censoropts">
+    <p id="censorinfo" class="note" role="status"></p>
+    <p id="listeners" class="note" role="status"></p>
+    <p class="note">Wähle in Discord, OBS und Spielen als Mikrofon „Microphone (Steam Streaming Microphone)“. Deine Stimme kommt dort um die Verzögerung später an.</p>
+    <label class="field"><span>Verzögerung <output id="delayout"></output></span><input type="range" id="setdelay" min="0" max="3000" step="100"></label>
+    <label class="field">Ersatzton <select id="settone"><option value="beep">Piepton</option><option value="noise">Rauschen</option><option value="silence">Stille</option></select></label>
+    <label class="field" id="pitchbox"><span>Tonhöhe <output id="pitchout"></output></span><input type="range" id="setpitch" min="200" max="4000" step="50"></label>
+    <label class="field" id="levelbox"><span>Lautstärke des Tons <output id="levelout"></output></span><input type="range" id="setlevel" min="0" max="100" step="5"></label>
+    <label class="switch"><input type="checkbox" id="setmonitor"><i></i>Piep selbst mithören</label>
+  </div>
+      </div>
+    </section>
+
+    <section data-set="eq">
+      <h2>Equalizer</h2>
+      <p class="note">Wie Tasten die Presets von Equalizer APO schalten.</p>
+      <div class="card">
+        <h3>Presets</h3>
+        <label class="switch"><input type="checkbox" id="solo" checked><i></i>Immer nur eins aktiv</label>
+      </div>
+      <div class="card">
+        <h3>Configuration Editor</h3>
+        <label class="switch"><input type="checkbox" id="seteditor"><i></i>Offenen APO-Editor nach jeder Änderung neu starten</label>
+      </div>
+    </section>
+
+    <section data-set="obs">
+      <h2>OBS und Clips</h2>
+      <p class="note">Clips speichern die letzten Sekunden aus OBS. Dafür muss OBS laufen; das Deck stellt den Replay-Puffer auf 3 Minuten.</p>
+      <div class="card">
+        <h3>Clips</h3>
+        <label class="switch"><input type="checkbox" id="setclipupload"><i></i>Clips über ShareX hochladen</label>
+        <div id="cliptemplate" class="row" hidden><button type="button" data-template="obsclip">Clip-Ordner anlegen</button></div>
+      </div>
+    </section>
+
+    <section data-set="deck">
+      <h2>Deck</h2>
+      <p class="note">Tasten und Regler auf der Seite „Live“. Tasten bearbeitest du am PC mit dem Stift oben rechts.</p>
+      <div class="card">
+        <h3>Tasten</h3>
+        <label class="field">Spalten <select id="setcolumns"><option value="3">3</option><option value="4">4</option><option value="5">5</option><option value="6">6</option><option value="7">7</option><option value="8">8</option><option value="0">Automatisch</option></select></label>
+        <label class="field" id="sizebox">Größe der Tasten <select id="setsize"><option value="small">Klein</option><option value="normal">Normal</option><option value="large">Groß</option></select></label>
+        <label class="switch"><input type="checkbox" id="setlabels"><i></i>Namen auf den Tasten anzeigen</label>
+      </div>
+      <div class="card" id="templates" hidden>
+        <h3>Fertige Ordner</h3>
+        <div class="row">
+          <button type="button" data-template="sharex">ShareX-Ordner anlegen</button>
+          <button type="button" data-template="clip">Zwischenablage-Ordner anlegen</button>
+        </div>
+      </div>
+      <div class="card">
+        <h3>Ausgeblendete Tasten</h3>
+        <p class="note">Ausgeblendete Tasten bleiben gespeichert.</p>
+        <div id="settiles" class="switches"></div>
+      </div>
+      <div class="card">
+        <h3>Regler</h3>
+        <label class="switch"><input type="checkbox" id="setmixer"><i></i>Mischpult anzeigen</label>
+        <div id="setstrips" class="switches"></div>
+        <label class="field">Breite der Regler <select id="setfader"><option value="slim">Schmal</option><option value="normal">Normal</option><option value="wide">Breit</option></select></label>
+        <label class="switch"><input type="checkbox" id="setpercent"><i></i>Prozentwerte anzeigen</label>
+        <label class="switch"><input type="checkbox" id="setfine"><i></i>Feine Regler: weniger Änderung pro Wischen</label>
+      </div>
+    </section>
+
+    <section data-set="look">
+      <h2>Aussehen</h2>
+      <p class="note">Das Hintergrundbild gilt für alle Geräte.</p>
+      <div class="card">
+        <h3>Hintergrundbild</h3>
+<p id="bgnote" class="note" role="status"></p>
+  <div class="row">
+    <button type="button" id="bgpick">Bild wählen</button>
+    <button type="button" id="bgdrop">Bild entfernen</button>
+    <input type="file" id="bgfile" accept="image/*" hidden>
+  </div>
+  <div id="bgopts">
+    <label class="field"><span>Abdunkeln <output id="dimout"></output></span><input type="range" id="setdim" min="0" max="95" step="5"></label>
+    <label class="switch" id="movebox"><input type="checkbox" id="setbgmove"><i></i>Hintergrund bewegen</label>
+    <label class="field" id="blurbox"><span>Unschärfe <output id="blurout"></output></span><input type="range" id="setblur" min="0" max="40" step="2"></label>
+    <label class="switch"><input type="checkbox" id="setbg"><i></i>Auf diesem Gerät anzeigen</label>
+  </div>
+      </div>
+    </section>
+
+    <section data-set="device">
+      <h2>Dieses Gerät</h2>
+      <p class="note">Gilt nur für das Gerät, das du gerade in der Hand hast.</p>
+      <div class="card">
+        <h3>Anzeige</h3>
+        <fieldset><legend>Akzentfarbe</legend><div id="accents"></div></fieldset>
+        <label class="field">Schriftgröße <select id="settext"><option value="small">Klein</option><option value="normal">Normal</option><option value="large">Groß</option></select></label>
+        <label class="field">Startseite <select id="setstart"><option value="live">Live</option><option value="eq">Equalizer</option><option value="obs">OBS</option><option value="sounds">Sounds</option><option value="system">System</option></select></label>
+        <label class="switch"><input type="checkbox" id="setwave"><i></i>Wellenband anzeigen</label>
+        <label class="switch"><input type="checkbox" id="setclock"><i></i>Uhr anzeigen</label>
+        <label class="switch"><input type="checkbox" id="setmotion"><i></i>Animationen</label>
+      </div>
+      <div class="card">
+        <h3>Bedienung</h3>
+        <label class="switch" id="hapticbox"><input type="checkbox" id="sethaptic"><i></i>Vibration beim Tippen</label>
+        <label class="switch" id="awakebox"><input type="checkbox" id="setawake"><i></i>Bildschirm anlassen</label>
+        <div class="row">
+          <button type="button" id="fullscreen">Vollbild</button>
+          <button type="button" id="resetlook">Anzeige zurücksetzen</button>
+        </div>
+      </div>
+    </section>
+
+    <section data-set="system">
+      <h2>System</h2>
+      <p class="note">Tablet verbinden, Sprache, App und Raku Deck am PC.</p>
+      <div class="card" id="connectcard" hidden>
+        <h3>Tablet</h3>
+        <button type="button" id="connect" hidden>Tablet verbinden</button>
+      </div>
+      <div class="card">
+        <h3>Sprache</h3>
+        <div id="langs"></div>
+      </div>
+      <div class="card" id="appbox" hidden>
+        <h3>Android-App</h3>
+        <p id="appinfo" class="note" role="status"></p>
+        <button id="update2" class="primary">App aktualisieren</button>
+      </div>
+      <div class="card" id="pcopts" hidden>
+        <h3>Raku Deck am PC</h3>
+        <label class="switch"><input type="checkbox" id="setautostart"><i></i>Mit Windows starten</label>
+        <label class="switch"><input type="checkbox" id="setbrowser"><i></i>Beim Start den Browser öffnen</label>
+        <button id="quit">Raku Deck beenden</button>
+      </div>
+    </section>
+  </div>
+</dialog>
+<script>
+  // Bewusst altes JavaScript: Diese Meldung muss auch ein veraltetes WebView verstehen.
+  if (!Element.prototype.replaceChildren || !CSS.supports("aspect-ratio", "1")) {
+    document.getElementById("offtext").textContent = "Please update “Android System WebView” and Chrome in the Play Store. / Bitte „Android System WebView“ und Chrome im Play Store aktualisieren.";
+  }
+</script>
+<script src="i18n.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

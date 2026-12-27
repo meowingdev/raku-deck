@@ -1,0 +1,5 @@
+-keep public class de.raku.deck.MainActivity
+-keep public class de.raku.deck.ScanActivity
+-keep public class de.raku.deck.UpdateReceiver
+-keepclassmembers class * { @android.webkit.JavascriptInterface <methods>; }
+-keepattributes *Annotation*

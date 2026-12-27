@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="hint">Bilgisayarda “⚙ &gt; Uygulama ve PC &gt; Tableti bağla”ya tıkla ve kamerayı 2. adımdaki koda tut.</string>
+    <string name="cancel">İptal</string>
+    <string name="no_permission">Taramak için kamera gerekli. Bağlantıyı elle de girebilirsin.</string>
+    <string name="camera_failed">Kamera açılamıyor. Bağlantıyı elle de girebilirsin.</string>
+    <string name="wrong_code">Bu doğru kod değil. 2. adımdakini kullan.</string>
+    <string name="no_webview">Raku Deck için “Android System WebView” gerekli. Lütfen Play Store’dan yükle ya da etkinleştir.</string>
+</resources>

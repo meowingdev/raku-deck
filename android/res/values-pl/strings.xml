@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="hint">Na komputerze kliknij „⚙ &gt; Aplikacja i PC &gt; Połącz tablet” i skieruj aparat na kod z kroku 2.</string>
+    <string name="cancel">Anuluj</string>
+    <string name="no_permission">Skanowanie wymaga aparatu. Możesz też wpisać link ręcznie.</string>
+    <string name="camera_failed">Nie można otworzyć aparatu. Możesz też wpisać link ręcznie.</string>
+    <string name="wrong_code">To nie jest właściwy kod. Użyj tego z kroku 2.</string>
+    <string name="no_webview">Raku Deck wymaga „Android System WebView”. Zainstaluj lub włącz go w Sklepie Play.</string>
+</resources>

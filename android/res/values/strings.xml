@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="hint">Click “⚙ &gt; App and PC &gt; Connect tablet” on the PC and point the camera at the code in step 2.</string>
+    <string name="cancel">Cancel</string>
+    <string name="no_permission">Scanning needs the camera. You can also type in the link by hand.</string>
+    <string name="camera_failed">The camera can’t be opened. You can also type in the link by hand.</string>
+    <string name="wrong_code">That’s not the right code. Use the one in step 2.</string>
+    <string name="no_webview">Raku Deck needs “Android System WebView”. Please install or enable it in the Play Store.</string>
+</resources>
