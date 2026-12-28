@@ -171,3 +171,8 @@ For testing, these environment variables help: `RAKU_DATA` (data folder), `RAKU_
 
 Tests that need real devices are marked `#[ignore]`. On Linux they run with
 `cargo test -- --include-ignored --test-threads=1` and briefly create PipeWire devices.
+
+## License
+
+Raku Deck is free software under the [GNU General Public License v3.0](LICENSE). You may use, study, change and
+share it; if you distribute a changed version, its source code must be released under the same license.
