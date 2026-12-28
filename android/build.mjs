@@ -14,7 +14,7 @@ const HERE = import.meta.dirname;
 const CACHE = process.env.XDG_CACHE_HOME && path.isAbsolute(process.env.XDG_CACHE_HOME) ? process.env.XDG_CACHE_HOME : path.join(os.homedir(), ".cache");
 const TOOLS = path.join(CACHE, "raku-deck-build");
 const OUT = path.join(TOOLS, "out");
-const VERSION = { code: "13", name: "1.12" }; // code bei jedem Update erhöhen
+const VERSION = { code: "14", name: "1.13" }; // code bei jedem Update erhöhen
 
 const GOOGLE = "https://dl.google.com/dl/android/maven2/com/android/tools";
 const CENTRAL = "https://repo1.maven.org/maven2";
