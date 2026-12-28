@@ -363,6 +363,8 @@ enum ClientMsg {
     NextcloudConnect { server: String },
     NextcloudFolder { folder: String },
     NextcloudDisconnect,
+    /// WebSocket-Server in den OBS-Einstellungen einschalten
+    ObsEnable,
     OpenSounds,
     /// Antwort auf eine Anfrage aus dem WLAN, siehe `pairing`
     PairAnswer { id: u64, allow: bool },
@@ -375,6 +377,7 @@ impl ClientMsg {
             ClientMsg::DeckSave { .. } | ClientMsg::SoundDevice { .. } | ClientMsg::OpenSounds => true,
             ClientMsg::SoundMic { .. } | ClientMsg::UploadCommand { .. } => true,
             ClientMsg::NextcloudConnect { .. } | ClientMsg::NextcloudFolder { .. } | ClientMsg::NextcloudDisconnect => true,
+            ClientMsg::ObsEnable => true,
             ClientMsg::ImageUpload { .. } | ClientMsg::Autostart { .. } | ClientMsg::Quit => true,
             ClientMsg::PairAnswer { .. } => true,
             ClientMsg::Do { action } => action.needs_saved_button(),
@@ -1115,6 +1118,13 @@ fn handle(app: &Arc<App>, msg: ClientMsg, local: bool, me: u64, reply: &tmpsc::U
                 });
             }
         }
+        ClientMsg::ObsEnable => {
+            let errors = app.errors.clone();
+            blocking(app, move || {
+                let _ = errors.send(obs::enable()?);
+                Ok(())
+            });
+        }
         ClientMsg::UploadCommand { cmd } => change_config(app, |c| c.upload_command = cmd.trim().to_string())?,
         ClientMsg::OpenSounds => actions::open(&app.dir.join("sounds").to_string_lossy(), "")?,
         ClientMsg::PairAnswer { id, allow } => drop(app.pairing.answer(id, allow)),
@@ -1280,6 +1290,8 @@ mod tests {
         assert!(pc_only(r#"{"t":"nextcloud_connect","server":"evil.example"}"#));
         assert!(pc_only(r#"{"t":"nextcloud_folder","folder":"x"}"#));
         assert!(pc_only(r#"{"t":"nextcloud_disconnect"}"#));
+        // Schreibt in die OBS-Einstellungen dieses PCs
+        assert!(pc_only(r#"{"t":"obs_enable"}"#));
     }
 
     #[test]

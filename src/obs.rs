@@ -34,6 +34,8 @@ const SAVE_TIMEOUT: Duration = Duration::from_secs(15);
 #[derive(Serialize, Default)]
 struct State {
     connected: bool,
+    /// Warum keine Verbindung steht: no_config, disabled, not_running, auth; leer, wenn alles gut ist
+    problem: &'static str,
     /// Ob der WebSocket-Server in OBS eingeschaltet ist.
     enabled: bool,
     scene: String,
@@ -53,9 +55,67 @@ struct Input {
 }
 
 struct Settings {
+    /// Gibt es die Konfiguration von obs-websocket überhaupt?
+    found: bool,
     enabled: bool,
     port: u64,
     password: String,
+}
+
+/// Wie eine Verbindung zu OBS endete
+#[derive(Debug, PartialEq)]
+enum Ended {
+    Closed,
+    AuthFailed,
+}
+
+/// Warum gerade keine Verbindung steht, für die Oberfläche.
+fn problem(s: &Settings, end: &Result<Ended, tokio_tungstenite::tungstenite::Error>) -> &'static str {
+    match end {
+        _ if !s.found => "no_config",
+        _ if !s.enabled => "disabled",
+        Ok(Ended::AuthFailed) => "auth",
+        _ => "not_running",
+    }
+}
+
+/// Schaltet den WebSocket-Server in der Konfiguration ein; andere Einstellungen bleiben.
+/// Ohne Passwort wird eines erzeugt, sonst könnte jedes Programm auf diesem PC OBS steuern.
+fn enable_websocket(existing: Option<&str>) -> Result<(String, bool), String> {
+    let mut v: Value = match existing {
+        Some(text) => serde_json::from_str(text).map_err(|_| "Die OBS-Einstellungen sind beschädigt".to_string())?,
+        None => json!({}),
+    };
+    let o = v.as_object_mut().ok_or("Die OBS-Einstellungen sind beschädigt")?;
+    o.insert("server_enabled".into(), true.into());
+    o.insert("auth_required".into(), true.into());
+    o.insert("first_load".into(), false.into());
+    o.entry("server_port").or_insert(4455.into());
+    let has = o.get("server_password").and_then(Value::as_str).is_some_and(|p| !p.is_empty());
+    if !has {
+        let mut raw = [0u8; 12];
+        getrandom::fill(&mut raw).map_err(|e| e.to_string())?;
+        o.insert("server_password".into(), raw.iter().map(|b| format!("{b:02x}")).collect::<String>().into());
+    }
+    Ok((serde_json::to_string_pretty(&v).map_err(|e| e.to_string())?, !has))
+}
+
+/// Schaltet obs-websocket ein. Nur bei geschlossenem OBS: Es schreibt seine Einstellungen beim Beenden zurück.
+pub fn enable() -> Result<String, String> {
+    if crate::tools::run("pgrep", &["-x", "obs"]).is_ok() {
+        return Err("Bitte OBS erst schließen, dann nochmal: OBS überschreibt die Einstellung sonst beim Beenden".into());
+    }
+    let home = std::path::PathBuf::from(std::env::var_os("HOME").ok_or("HOME fehlt")?);
+    let xdg = std::env::var_os("XDG_CONFIG_HOME").map(std::path::PathBuf::from);
+    let all = config_candidates(&home, xdg);
+    let file = all.iter().find(|f| f.is_file()).unwrap_or(&all[0]).clone();
+    let old = std::fs::read_to_string(&file).ok();
+    let (json, _) = enable_websocket(old.as_deref())?;
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(&file, json).map_err(|e| e.to_string())?;
+    Ok("WebSocket in OBS eingeschaltet. Starte OBS, Raku Deck verbindet sich von selbst.".into())
 }
 
 /// Wo OBS seine WebSocket-Einstellungen ablegt: normal installiert, dann als Flatpak.
@@ -72,8 +132,11 @@ fn settings() -> Settings {
         let file = config_candidates(&home, xdg).into_iter().find(|f| f.is_file())?;
         serde_json::from_slice(&std::fs::read(file).ok()?).ok()
     };
-    let v = read().unwrap_or_default();
+    let v = read();
+    let found = v.is_some();
+    let v = v.unwrap_or_default();
     Settings {
+        found,
         enabled: v["server_enabled"].as_bool().unwrap_or(false),
         port: v["server_port"].as_u64().unwrap_or(4455),
         password: v["server_password"].as_str().unwrap_or_default().into(),
@@ -86,15 +149,17 @@ pub fn start(state: watch::Sender<Arc<str>>, errors: broadcast::Sender<String>) 
         let mut want = false;
         loop {
             let s = settings();
-            publish(&state, &State { enabled: s.enabled, ..State::default() });
+            let idle = problem(&s, &Ok(Ended::Closed));
+            publish(&state, &State { enabled: s.enabled, problem: if s.enabled { "" } else { idle }, ..State::default() });
             if s.enabled {
-                if let Err(e) = session(&s, &mut rx, &state, &errors, &mut want, SAVE_TIMEOUT).await {
-                    // OBS ist meistens einfach nicht offen, das ist keine Meldung wert.
+                let end = session(&s, &mut rx, &state, &errors, &mut want, SAVE_TIMEOUT).await;
+                // OBS ist meistens einfach nicht offen, das ist keine Meldung wert.
+                if let Err(e) = &end {
                     if !matches!(e, tokio_tungstenite::tungstenite::Error::Io(_)) {
                         eprintln!("OBS-Verbindung: {e}");
                     }
                 }
-                publish(&state, &State { enabled: true, ..State::default() });
+                publish(&state, &State { enabled: true, problem: problem(&s, &end), ..State::default() });
             }
             // Bis zum nächsten Versuch Tastendrücke beantworten statt sammeln.
             let retry = tokio::time::sleep(Duration::from_secs(3));
@@ -207,7 +272,7 @@ async fn session(
     errors: &broadcast::Sender<String>,
     want: &mut bool,
     save_timeout: Duration,
-) -> Result<(), tokio_tungstenite::tungstenite::Error> {
+) -> Result<Ended, tokio_tungstenite::tungstenite::Error> {
     let (ws, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{}", s.port)).await?;
     let (mut tx, mut stream) = ws.split();
     let mut st = State { enabled: true, ..State::default() };
@@ -221,7 +286,7 @@ async fn session(
                 }
             }
             cmd = rx.recv() => {
-                let Some(cmd) = cmd else { return Ok(()) };
+                let Some(cmd) = cmd else { return Ok(Ended::Closed) };
                 let msgs = match cmd {
                     Cmd::Scene(n) => vec![request("SetCurrentProgramScene", "do", json!({ "sceneName": n }))],
                     Cmd::Stream => vec![request("ToggleStream", "do", json!({}))],
@@ -249,8 +314,13 @@ async fn session(
                 }
             }
             msg = stream.next() => {
-                let Some(msg) = msg else { return Ok(()) };
-                let Message::Text(text) = msg? else { continue };
+                let Some(msg) = msg else { return Ok(Ended::Closed) };
+                let text = match msg? {
+                    Message::Text(t) => t,
+                    // 4009: obs-websocket lehnt das Passwort ab.
+                    Message::Close(Some(f)) if u16::from(f.code) == 4009 => return Ok(Ended::AuthFailed),
+                    _ => continue,
+                };
                 let v: Value = serde_json::from_str(&text).unwrap_or_default();
                 let d = &v["d"];
                 let refresh = match v["op"].as_u64() {
@@ -387,6 +457,44 @@ mod tests {
         assert_eq!(c[0], std::path::PathBuf::from("/cfg/obs-studio/plugin_config/obs-websocket/config.json"));
     }
 
+    #[test]
+    fn enabling_keeps_the_rest() {
+        let (json, created) = enable_websocket(Some(r#"{"server_enabled":false,"server_port":4460,"server_password":"alt","alerts_enabled":true}"#)).unwrap();
+        let v: Value = serde_json::from_str(&json).unwrap();
+        assert_eq!((v["server_enabled"].as_bool(), v["server_port"].as_u64(), v["server_password"].as_str()), (Some(true), Some(4460), Some("alt")));
+        assert_eq!((v["auth_required"].as_bool(), v["alerts_enabled"].as_bool()), (Some(true), Some(true)));
+        assert!(!created);
+        // Ohne Datei oder Passwort: eins würfeln, sonst könnte jedes Programm OBS steuern.
+        let (json, created) = enable_websocket(None).unwrap();
+        let v: Value = serde_json::from_str(&json).unwrap();
+        assert!(created && v["server_password"].as_str().unwrap().len() >= 16 && v["server_port"] == 4455);
+        assert!(enable_websocket(Some("kaputt")).is_err());
+    }
+
+    #[tokio::test]
+    async fn wrong_password_is_reported() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port() as u64;
+        tokio::spawn(async move {
+            let mut ws = tokio_tungstenite::accept_async(listener.accept().await.unwrap().0).await.unwrap();
+            let hello = json!({ "op": 0, "d": { "authentication": { "challenge": "c", "salt": "s" } } });
+            ws.send(Message::text(hello.to_string())).await.unwrap();
+            let _ = ws.next().await;
+            // So antwortet obs-websocket auf ein falsches Passwort.
+            let frame = tokio_tungstenite::tungstenite::protocol::CloseFrame { code: 4009.into(), reason: "Authentication failed.".into() };
+            let _ = ws.close(Some(frame)).await;
+        });
+        let s = Settings { found: true, enabled: true, port, password: "falsch".into() };
+        let (_cmd, mut rx) = mpsc::unbounded_channel();
+        let (out, errors) = (watch::channel::<Arc<str>>("null".into()).0, broadcast::channel(4).0);
+        let mut want = false;
+        let end = session(&s, &mut rx, &out, &errors, &mut want, SAVE_TIMEOUT).await;
+        assert_eq!(problem(&s, &end), "auth");
+        assert_eq!(problem(&Settings { found: true, enabled: true, port: 1, password: String::new() }, &Err(tokio_tungstenite::tungstenite::Error::Io(std::io::ErrorKind::ConnectionRefused.into()))), "not_running");
+        assert_eq!(problem(&Settings { found: true, enabled: false, port: 1, password: String::new() }, &Ok(Ended::Closed)), "disabled");
+        assert_eq!(problem(&Settings { found: false, enabled: false, port: 1, password: String::new() }, &Ok(Ended::Closed)), "no_config");
+    }
+
     /// Spielt OBS nach: Anmeldung prüfen, Listen liefern, Szenenwechsel bestätigen.
     #[tokio::test]
     async fn talks_to_obs() {
@@ -423,7 +531,7 @@ mod tests {
 
         let (out, mut state) = watch::channel::<Arc<str>>("null".into());
         let (tx, mut rx) = mpsc::unbounded_channel();
-        let s = Settings { enabled: true, port, password: "pw".into() };
+        let s = Settings { found: true, enabled: true, port, password: "pw".into() };
         tokio::spawn(async move { session(&s, &mut rx, &out, &broadcast::channel(4).0, &mut false, Duration::from_secs(15)).await });
         let mut wait = async |part: &str| {
             let seen = state.wait_for(|s| s.contains(part));
@@ -488,7 +596,7 @@ mod tests {
         let (out, state) = watch::channel::<Arc<str>>("null".into());
         let errors = broadcast::channel(16).0;
         let (tx, mut rx) = mpsc::unbounded_channel();
-        let s = Settings { enabled: true, port, password: String::new() };
+        let s = Settings { found: true, enabled: true, port, password: String::new() };
         let e = errors.clone();
         let errors = errors.subscribe();
         tokio::spawn(async move {

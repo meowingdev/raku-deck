@@ -1370,9 +1370,14 @@ function renderEq() {
 function renderObs() {
   const o = S.obs;
   $("obsbody").hidden = !o.connected;
-  $("obsinfo").textContent = o.connected ? "" : o.enabled
-    ? t("OBS ist nicht offen. Sobald du es startest, verbindet sich Raku Deck von selbst.")
-    : t("Der WebSocket-Server in OBS ist ausgeschaltet. Öffne in OBS „Werkzeuge“ > „WebSocket-Servereinstellungen“, setze den Haken bei „WebSocket-Server aktivieren“ und klicke auf OK. Mehr ist nicht nötig.");
+  const off = o.problem === "disabled" || o.problem === "no_config" || (!o.problem && !o.enabled);
+  $("obsinfo").textContent = o.connected ? "" : o.problem === "auth"
+    ? t("OBS hat das Passwort abgelehnt. Starte OBS neu, damit es seine gespeicherten WebSocket-Einstellungen übernimmt.")
+    : off
+      ? t("Der WebSocket-Server in OBS ist ausgeschaltet. Öffne in OBS „Werkzeuge“ > „WebSocket-Servereinstellungen“, setze den Haken bei „WebSocket-Server aktivieren“ und klicke auf OK. Mehr ist nicht nötig.")
+      : t("OBS ist nicht offen. Sobald du es startest, verbindet sich Raku Deck von selbst.");
+  // Einschalten schreibt in die OBS-Einstellungen: nur am PC.
+  $("obsenable").hidden = o.connected || !off || !S.hello.local;
   const live = [o.streaming && t("Live"), o.recording && t("Aufnahme")].filter(Boolean).join(" + ");
   $("onair").lastElementChild.textContent = live;
   $("onair").hidden = !live;
@@ -1406,6 +1411,7 @@ $("tomic").onchange = $("monitor").onchange = () => {
   renderSoundOptions();
   send({ t: "sound_mic", mic: $("tomic").checked, monitor: $("monitor").checked });
 };
+$("obsenable").onclick = () => send({ t: "obs_enable" });
 $("setupload").onchange = (e) => send({ t: "upload_command", cmd: e.target.value });
 
 /* Nextcloud: nur am PC. Das Passwort kennt die Seite nie. */
