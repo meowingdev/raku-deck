@@ -13,6 +13,7 @@ mod monitor;
 mod obs;
 mod pairing;
 mod pulse;
+mod rakumic;
 mod sysmon;
 mod tools;
 mod video;
@@ -190,6 +191,12 @@ impl Settings {
         self.background_dim = self.background_dim.min(95);
         self.background_blur = self.background_blur.min(40);
         self.columns = self.columns.min(8);
+        // Kennungen aus der Windows-Fassung ({0.0.1.00000000}.{…}) gibt es hier nicht.
+        for id in [&mut self.mic, &mut self.out, &mut self.monitor_out] {
+            if id.as_deref().is_some_and(|i| i.starts_with('{')) {
+                *id = None;
+            }
+        }
         if !images::valid_name(&self.background) {
             self.background.clear();
         }
@@ -266,6 +273,7 @@ struct App {
     selection: Arc<Mutex<audio::Selection>>,
     censor_tx: censor::Handle,
     monitor_tx: monitor::Handle,
+    raku_mic: rakumic::RakuMic,
     holds: Mutex<Holds>,
 }
 
@@ -508,7 +516,15 @@ async fn run() -> Result<(), String> {
     let kept: HashMap<String, String> = std::fs::read(dir.join("clips.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     let clips = topic();
     audio::publish(&clips, &kept.keys().collect::<Vec<_>>());
-    let censor_tx = censor::start(config.settings.censor(), censor.clone(), errors.clone());
+    let pulse = match pulse::connect() {
+        Ok(p) => Some(p),
+        Err(e) => {
+            eprintln!("Audio: {e}");
+            None
+        }
+    };
+    let censor_tx = censor::start(config.settings.censor(), pulse.clone(), censor.clone(), errors.clone());
+    let raku_mic = rakumic::RakuMic::new(pulse.clone());
     let app = Arc::new(App {
         monitor_tx: monitor::start(config.settings.monitor(), censor_tx.clone(), monitor.clone()),
         monitor,
@@ -528,6 +544,7 @@ async fn run() -> Result<(), String> {
         },
         sound_tx,
         censor_tx,
+        raku_mic,
         holds: Mutex::default(),
         selection,
         devices,
@@ -542,6 +559,17 @@ async fn run() -> Result<(), String> {
         icons,
         deck,
         errors,
+    });
+    apply_mic_route(&app);
+    let quitting = app.clone();
+    tokio::spawn(async move {
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut term = signal(SignalKind::terminate()).expect("SIGTERM");
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = term.recv() => {}
+        }
+        quit(&quitting);
     });
     let converting = app.clone();
     let ticking = app.clone();
@@ -691,6 +719,29 @@ async fn pair(app: &Arc<App>, tx: &mut Out, rx: &mut futures_util::stream::Split
         json!({ "result": "denied" })
     };
     let _ = send(tx, "pair", &say(reply)).await;
+}
+
+/// Das Raku-Mikrofon gibt es, solange Auspiepen oder Sounds ins Mikrofon an sind.
+/// Ohne Auspiepen kommt die Stimme direkt hinein, damit Discord nicht verstummt.
+fn apply_mic_route(app: &App) {
+    let (censor, sound_mic, mic) = {
+        let c = app.config.lock().unwrap();
+        (c.settings.censor, c.sound_mic, c.settings.mic.clone())
+    };
+    let passthrough = (!censor).then_some(mic);
+    let res = tokio::task::block_in_place(|| app.raku_mic.apply(censor || sound_mic, passthrough));
+    if let Err(e) = res {
+        let _ = app.errors.send(format!("Raku-Mikrofon: {e}"));
+    }
+    app.censor_tx.options(app.config.lock().unwrap().settings.censor());
+}
+
+/// Nie mit stummem Mikrofon oder liegengebliebenem Raku-Mikrofon verschwinden.
+fn quit(app: &App) -> ! {
+    let _ = app.audio_tx.send(audio::Cmd::Censor(false));
+    app.raku_mic.shutdown();
+    std::thread::sleep(Duration::from_millis(100));
+    std::process::exit(0)
 }
 
 /// Mit Raku-Mikrofon piept es rückwirkend, ohne wird das Mikrofon so lange stumm.
@@ -858,6 +909,7 @@ fn handle(app: &Arc<App>, msg: ClientMsg, local: bool, me: u64, reply: &tmpsc::U
             app.censor_tx.options(d.censor());
             app.monitor_tx.options(d.monitor());
             publish_settings(&app.settings, &d);
+            apply_mic_route(app);
         }
         ClientMsg::WatchSystem => app.system_tx.watch(),
         ClientMsg::Monitor { on } => app.monitor_tx.set(Some(on)),
@@ -866,11 +918,10 @@ fn handle(app: &Arc<App>, msg: ClientMsg, local: bool, me: u64, reply: &tmpsc::U
             publish_settings(&app.settings, &app.config.lock().unwrap().settings);
         }
         ClientMsg::Quit => {
-            // Nie mit stummem Mikrofon verschwinden.
-            let _ = app.audio_tx.send(audio::Cmd::Censor(false));
-            std::thread::spawn(|| {
+            let app = app.clone();
+            std::thread::spawn(move || {
                 std::thread::sleep(Duration::from_millis(300));
-                std::process::exit(0)
+                quit(&app)
             });
         }
         ClientMsg::DeckSave { buttons } => {
@@ -918,6 +969,8 @@ fn handle(app: &Arc<App>, msg: ClientMsg, local: bool, me: u64, reply: &tmpsc::U
             let new = Config { sound_mic: mic, sound_monitor: monitor, ..c.clone() };
             save_config(&app.dir, &new)?;
             *c = new;
+            drop(c);
+            apply_mic_route(app);
         }
         ClientMsg::OpenSounds => actions::open(&app.dir.join("sounds").to_string_lossy(), "")?,
         ClientMsg::PairAnswer { id, allow } => drop(app.pairing.answer(id, allow)),

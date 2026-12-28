@@ -412,14 +412,14 @@ mod tests {
         assert_eq!(peak.level(), 0.0);
         // Ein Ton in den Test-Sink muss am Pegel ankommen.
         let wav = std::env::temp_dir().join("raku_test_tone.wav");
-        crate::tools::run("ffmpeg", &["-y", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=1", "-af", "volume=0.5", &wav.to_string_lossy()]).unwrap();
+        crate::tools::run("ffmpeg", &["-y", "-v", "error", "-f", "lavfi", "-i", "aevalsrc=0.5*sin(2*PI*440*t):d=1:s=48000", &wav.to_string_lossy()]).unwrap();
         p.set_mute(&t, false).unwrap();
         p.set_volume(&t, 1.0).unwrap();
-        let mut play = std::process::Command::new("paplay").args(["-d", "raku_test", &wav.to_string_lossy()]).spawn().unwrap();
+        let mut play = std::process::Command::new("paplay").args(["--volume=65536", "-d", "raku_test", &wav.to_string_lossy()]).spawn().unwrap();
         std::thread::sleep(std::time::Duration::from_millis(600));
         let heard = peak.level();
         let _ = play.wait();
-        assert!(heard > 0.05, "{heard}");
+        assert!(heard > 0.3, "{heard}");
         drop(peak);
         p.unload_module(m).unwrap();
         assert!(p.sinks().unwrap().iter().all(|n| n.name != "raku_test"));

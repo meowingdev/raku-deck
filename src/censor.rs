@@ -17,23 +17,20 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 use std::thread::{JoinHandle, Thread};
 use std::time::{Duration, Instant};
+use crate::pulse::Pulse;
+use crate::rakumic;
+use libpulse_binding::def::BufferAttr;
+use libpulse_binding::sample::{Format, Spec};
+use libpulse_binding::stream::Direction;
+use libpulse_simple_binding::Simple;
 use tokio::sync::{broadcast, watch};
-const TICK: Duration = Duration::from_millis(4);
 /// So oft werden Geräte geprüft und Fehlversuche wiederholt.
 const POLL: Duration = Duration::from_secs(1);
-/// Ausgabe gegenüber der Mikrofonseite: gleicht die langsame Treiberuhr mit Reserve aus.
-const OVERFEED: f64 = 44_500.0 / 44_100.0;
-/// So viel liegt höchstens im Ausgabepuffer.
-const QUEUE_MS: u32 = 20;
-/// Zielvorrat im Treiber. Ist er überschritten, pausiert die Ausgabe kurz.
-const RESERVE_MS: u32 = 25;
-/// Der Vorrat ändert sich langsam, jeder vierte Takt genügt.
-const RESERVE_EVERY: u32 = 4;
-const PAUSE: Duration = Duration::from_millis(5);
-/// Ohne Mikrofondaten gilt die Quelle nach dieser Zeit als verstummt …
-const SILENT: Duration = Duration::from_millis(200);
-/// … und nach dieser als verloren. Bluetooth braucht beim Start so lange.
-const LOST: Duration = Duration::from_secs(3);
+/// Takt der Engine: so viel wird je Runde gelesen und geschrieben.
+const BLOCK_MS: u32 = 10;
+/// Höchstens so viel liegt im Ausgabepuffer des Servers.
+const QUEUE_MS: u32 = 30;
+const RATE: u32 = 48_000;
 
 /* ---------- Schnittstelle ---------- */
 
@@ -154,12 +151,10 @@ impl Handle {
     }
 }
 
-pub fn start(options: Options, state: watch::Sender<Arc<str>>, errors: broadcast::Sender<String>) -> Handle {
+pub fn start(options: Options, pulse: Option<Pulse>, state: watch::Sender<Arc<str>>, errors: broadcast::Sender<String>) -> Handle {
     let shared = Arc::new(Shared::new(options));
     let s = shared.clone();
-    let thread = std::thread::spawn(move || {
-        supervise(&s, &state, &errors)
-    });
+    let thread = std::thread::spawn(move || supervise(&s, pulse.as_ref(), &state, &errors));
     Handle { shared, supervisor: thread.thread().clone() }
 }
 
@@ -190,7 +185,7 @@ struct Running {
     thread: JoinHandle<std::result::Result<(), Fault>>,
 }
 
-fn supervise(shared: &Arc<Shared>, state: &watch::Sender<Arc<str>>, errors: &broadcast::Sender<String>) {
+fn supervise(shared: &Arc<Shared>, pulse: Option<&Pulse>, state: &watch::Sender<Arc<str>>, errors: &broadcast::Sender<String>) {
     let mut run: Option<Running> = None;
     let mut fault: Option<Fault> = None;
     let mut next = Instant::now();
@@ -208,7 +203,7 @@ fn supervise(shared: &Arc<Shared>, state: &watch::Sender<Arc<str>>, errors: &bro
         let ended = run.as_ref().is_some_and(|r| r.thread.is_finished());
         if rebuild || ended || Instant::now() >= next {
             next = Instant::now() + POLL;
-            let plan = if o.enabled { resolve(&o, run.as_ref().map(|r| &r.plan)).map(Some) } else { Ok(None) };
+            let plan = if o.enabled { resolve(&o, pulse).map(Some) } else { Ok(None) };
             let same = !ended && matches!((&plan, &run), (Ok(Some(p)), Some(r)) if *p == r.plan);
             if !same {
                 let mut crashed = None;
@@ -259,29 +254,140 @@ fn supervise(shared: &Arc<Shared>, state: &watch::Sender<Arc<str>>, errors: &bro
 
 fn launch(shared: Arc<Shared>, plan: Plan) -> Running {
     let stop = Arc::new(AtomicBool::new(false));
-    let supervisor = std::thread::current();
+    let (p, s, supervisor) = (plan.clone(), stop.clone(), std::thread::current());
     let thread = std::thread::spawn(move || {
-        drop(shared);
+        let mic = p.mic.clone();
+        let result = session(&shared, &p, &s, &supervisor, |rate| {
+            Ok(Box::new(Capture::open(&mic, rate)?) as Box<dyn Input>)
+        });
+        shared.running.store(false, SeqCst);
+        shared.active.store(false, SeqCst);
+        // Weckt die Aufsicht; ist der Thread dann noch nicht ganz fertig, greift ihr Takt.
         supervisor.unpark();
-        Err(no_cable())
+        result
     });
     Running { plan, stop, thread }
 }
 
 /// Sucht die Geräte. Öffnet nichts.
-fn resolve(o: &Options, _known: Option<&Plan>) -> std::result::Result<Plan, Fault> {
-    let _ = o;
-    Err(Fault(Status::NoCable, "Piepser: Noch nicht portiert".into()))
+fn resolve(o: &Options, pulse: Option<&Pulse>) -> std::result::Result<Plan, Fault> {
+    let p = pulse.ok_or_else(|| Fault(Status::Error, "Piepser: Kein Audio-Server. Läuft pipewire-pulse?".into()))?;
+    let err = |e: String| Fault(Status::Error, format!("Piepser: {e}"));
+    let sources = p.sources().map_err(err)?;
+    if !sources.iter().any(|n| n.name == rakumic::SOURCE) {
+        return Err(no_cable());
+    }
+    let mic = match &o.source {
+        Some(m) => m.clone(),
+        None => p.defaults().map_err(err)?.1,
+    };
+    // Das Raku-Mikrofon als Quelle wäre eine Schleife.
+    if mic == rakumic::SOURCE || mic.starts_with(rakumic::SINK) {
+        return Err(Fault(Status::NoMic, "Piepser: Bitte ein echtes Mikrofon als Quelle wählen".into()));
+    }
+    if !sources.iter().any(|n| n.name == mic) {
+        return Err(no_mic());
+    }
+    Ok(Plan { mic, delay_ms: o.delay_ms })
 }
 
 /* ---------- Geräte ---------- */
 
 trait Input {
-    /// Schiebt alles Neue in den Kern und liefert die Anzahl der Samples.
+    /// Wartet auf den nächsten Block, schiebt ihn in den Kern und liefert die Anzahl der Samples.
     fn read(&mut self, core: &mut Core) -> Result<usize, Fault>;
     /// Alter des neuesten gelieferten Samples
-    #[allow(dead_code)]
     fn lag(&self) -> Duration;
+}
+
+fn bytes(rate: u32, ms: u32, frame: u32) -> u32 {
+    rate * ms / 1000 * frame
+}
+
+/// Aufnahme vom Mikrofon, mono, der Server rechnet auf die gewünschte Rate um.
+struct Capture {
+    pulse: Simple,
+    buf: Vec<u8>,
+}
+
+impl Capture {
+    fn open(source: &str, rate: u32) -> Result<Self, Fault> {
+        let spec = Spec { format: Format::F32le, channels: 1, rate };
+        let block = bytes(rate, BLOCK_MS, 4);
+        let attr = BufferAttr { maxlength: u32::MAX, tlength: u32::MAX, prebuf: u32::MAX, minreq: u32::MAX, fragsize: block };
+        let pulse = Simple::new(None, "Raku Deck", Direction::Record, Some(source), "Piepser: Mikrofon", &spec, None, Some(&attr))
+            .map_err(|e| Fault(Status::Error, format!("Piepser: Mikrofon lässt sich nicht öffnen: {e}")))?;
+        Ok(Capture { pulse, buf: vec![0; block as usize] })
+    }
+}
+
+impl Input for Capture {
+    fn read(&mut self, core: &mut Core) -> Result<usize, Fault> {
+        self.pulse.read(&mut self.buf).map_err(|_| no_mic())?;
+        let samples: Vec<f32> = self.buf.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
+        core.push(&samples);
+        Ok(samples.len())
+    }
+    fn lag(&self) -> Duration {
+        self.pulse.get_latency().map_or(Duration::ZERO, |l| Duration::from_micros(l.0))
+    }
+}
+
+/// Wiedergabe ins Raku-Mikrofon, Stereo, 16 Bit.
+struct Output {
+    pulse: Simple,
+}
+
+impl Output {
+    fn open(rate: u32) -> Result<Self, Fault> {
+        let spec = Spec { format: Format::S16le, channels: 2, rate };
+        let block = bytes(rate, BLOCK_MS, 4);
+        let attr = BufferAttr { maxlength: u32::MAX, tlength: bytes(rate, QUEUE_MS, 4), prebuf: block, minreq: block, fragsize: u32::MAX };
+        let pulse = Simple::new(None, "Raku Deck", Direction::Playback, Some(rakumic::SINK), "Piepser: Stimme", &spec, None, Some(&attr))
+            .map_err(|_| no_cable())?;
+        Ok(Output { pulse })
+    }
+    fn write(&self, frames: &[[i16; 2]]) -> Result<(), Fault> {
+        let data: Vec<u8> = frames.iter().flat_map(|f| f.iter().flat_map(|s| s.to_le_bytes())).collect();
+        self.pulse.write(&data).map_err(|_| no_cable())
+    }
+}
+
+/// Eine Verbindung vom Mikrofon zum Raku-Mikrofon, bis `stop` oder ein Gerät ausfällt.
+/// Alles läuft in diesem einen Thread; der Server taktet beide Seiten mit derselben Uhr.
+fn session(
+    shared: &Shared,
+    plan: &Plan,
+    stop: &AtomicBool,
+    supervisor: &Thread,
+    input: impl FnOnce(u32) -> std::result::Result<Box<dyn Input>, Fault>,
+) -> std::result::Result<(), Fault> {
+    let mut core = Core::new(RATE, plan.delay_ms);
+    // Erst das Raku-Mikrofon: Fehlt es, wird das echte gar nicht angefasst.
+    let output = Output::open(RATE)?;
+    let mut input = input(RATE)?;
+    let mut seen = shared.seen.load(SeqCst);
+    shared.running.store(true, SeqCst);
+    supervisor.unpark();
+    let mut block = vec![[0i16; 2]; 0];
+    while !stop.load(SeqCst) {
+        // Reihenfolge ist wichtig: erst alles Gesagte holen, dann die Taste, dann ausgeben.
+        let n = input.read(&mut core)?;
+        let hold = shared.hold.load(SeqCst);
+        core.hold(hold >> 1 != seen >> 1, hold & 1 == 1, input.lag());
+        seen = hold;
+        shared.seen.store(hold, SeqCst);
+        let (tone, pitch, level) = unpack(shared.tone.load(SeqCst));
+        core.tone(tone, pitch, level);
+        block.resize(n, [0; 2]);
+        core.render(&mut block);
+        output.write(&block)?;
+        if core.active() != shared.active.load(SeqCst) {
+            shared.active.store(core.active(), SeqCst);
+            supervisor.unpark();
+        }
+    }
+    Ok(())
 }
 
 /* ---------- Kern: Verzögerung, Zensur, Uhrenausgleich ---------- */
@@ -869,4 +975,109 @@ mod tests {
         assert_eq!(json(Status::Running, true), r#"{"status":"running","active":true}"#);
     }
 
+
+    /* ---------- Am echten Audio-Server: cargo test censor -- --ignored --test-threads=1 ---------- */
+
+    /// Nimmt eine Quelle mono in 48 kHz auf, nur in den Speicher.
+    fn record(source: &str, secs: f64) -> std::thread::JoinHandle<Vec<i16>> {
+        let source = source.to_string();
+        std::thread::spawn(move || {
+            use libpulse_binding::sample::{Format, Spec};
+            use libpulse_binding::stream::Direction;
+            let spec = Spec { format: Format::S16le, channels: 1, rate: 48_000 };
+            let s = libpulse_simple_binding::Simple::new(None, "Raku Test", Direction::Record, Some(&source), "Test", &spec, None, None).unwrap();
+            let mut buf = vec![0u8; (secs * 48_000.0) as usize * 2];
+            s.read(&mut buf).unwrap();
+            buf.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect()
+        })
+    }
+
+    /// Amplitude einer Frequenz je 10-ms-Fenster bei 48 kHz
+    fn band48(v: &[i16], hz: f64) -> Vec<f64> {
+        v.chunks_exact(480)
+            .map(|c| {
+                let (mut a, mut b) = (0.0, 0.0);
+                for (i, &x) in c.iter().enumerate() {
+                    let p = TAU * hz * i as f64 / 48_000.0;
+                    a += x as f64 * p.cos();
+                    b += x as f64 * p.sin();
+                }
+                a.hypot(b) * 2.0 / 480.0 / 32767.0
+            })
+            .collect()
+    }
+
+    fn first_above(v: &[f64], limit: f64) -> Option<usize> {
+        v.iter().position(|&x| x > limit)
+    }
+
+    #[test]
+    #[ignore = "braucht PipeWire, legt kurz Test-Geräte und das Raku-Mikrofon an"]
+    fn device_full_engine() {
+        let p = crate::pulse::connect().unwrap();
+        for (i, _, a) in p.modules().unwrap() {
+            if a.contains("raku_deck_test=1") {
+                p.unload_module(i).unwrap();
+            }
+        }
+        // Künstliches Mikrofon: ein Sink, dessen Mithörquelle als echtes Mikrofon erscheint.
+        let speaker = p.load_module("module-null-sink", "sink_name=raku_test_voice rate=48000 raku_deck_test=1").unwrap();
+        let mic = p.load_module("module-remap-source", "master=raku_test_voice.monitor source_name=raku_test_mic raku_deck_test=1").unwrap();
+        crate::rakumic::ensure(&p).unwrap();
+        // Räumt auch auf, wenn eine Prüfung unten scheitert.
+        struct Cleanup(crate::pulse::Pulse);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                crate::rakumic::remove(&self.0);
+                for (i, _, a) in self.0.modules().unwrap_or_default() {
+                    if a.contains("raku_deck_test=1") {
+                        let _ = self.0.unload_module(i);
+                    }
+                }
+            }
+        }
+        let _cleanup = Cleanup(p.clone());
+
+        let (state, errors) = (watch::channel::<Arc<str>>("null".into()).0, broadcast::channel(8).0);
+        let o = Options { enabled: true, source: Some("raku_test_mic".into()), delay_ms: 500, tone: Tone::Beep, pitch: 1000, level: 0.5 };
+        let o2 = o.clone();
+        let h = start(o, Some(p.clone()), state, errors);
+        let t0 = Instant::now();
+        while !h.running() {
+            assert!(t0.elapsed() < Duration::from_secs(5), "Engine startet nicht");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        std::thread::sleep(Duration::from_millis(600));
+
+        // 440 Hz für 2 s ins künstliche Mikrofon; beide Seiten gleichzeitig aufnehmen.
+        let wav = std::env::temp_dir().join("raku_test_voice.wav");
+        crate::tools::run("ffmpeg", &["-y", "-v", "error", "-f", "lavfi", "-i", "aevalsrc=0.5*sin(2*PI*440*t):d=2:s=48000", &wav.to_string_lossy()]).unwrap();
+        let direct = record("raku_test_mic", 3.5);
+        let censored = record(crate::rakumic::SOURCE, 3.5);
+        std::thread::sleep(Duration::from_millis(200));
+        let mut play = std::process::Command::new("paplay").args(["--volume=65536", "-d", "raku_test_voice", &wav.to_string_lossy()]).spawn().unwrap();
+        // Bei 1,0 s des Tons kurz drücken: Ein Tipp ersetzt mindestens 400 ms.
+        std::thread::sleep(Duration::from_millis(1000));
+        h.hold(true);
+        std::thread::sleep(Duration::from_millis(50));
+        h.hold(false);
+        let _ = play.wait();
+        let (direct, censored) = (direct.join().unwrap(), censored.join().unwrap());
+
+        let (d440, c440, c1k) = (band48(&direct, 440.0), band48(&censored, 440.0), band48(&censored, 1000.0));
+        let on_direct = first_above(&d440, 0.1).expect("Ton am Test-Mikrofon");
+        let on_censored = first_above(&c440, 0.1).expect("Stimme kommt im Raku-Mikrofon an");
+        let lag_ms = (on_censored as i64 - on_direct as i64) * 10;
+        assert!((440..=640).contains(&lag_ms), "Verzögerung {lag_ms} ms");
+        let beep = first_above(&c1k, 0.1).expect("Piep kommt an");
+        let beep_len = c1k[beep..].iter().take_while(|&&x| x > 0.1).count() * 10;
+        assert!(beep_len >= 380, "Piep nur {beep_len} ms");
+        // Während des Pieps ist die Stimme (0,5) weg. Bei 10-ms-Fenstern streut der Piep
+        // selbst mit etwa 0,04 ins 440-Hz-Band.
+        assert!(c440[beep + 2..beep + beep_len / 10 - 2].iter().all(|&x| x < 0.1), "Stimme leckt durch");
+
+        h.options(Options { enabled: false, ..o2 });
+        std::thread::sleep(Duration::from_millis(200));
+        let _ = (mic, speaker);
+    }
 }
