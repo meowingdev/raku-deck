@@ -12,6 +12,7 @@ mod images;
 mod monitor;
 mod obs;
 mod pairing;
+mod pulse;
 mod sysmon;
 mod tools;
 mod video;
