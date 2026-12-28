@@ -1,147 +1,173 @@
-# Raku Deck (Linux)
+# Raku Deck
 
-Mischpult und Streaming-Deck für Linux (Arch, Hyprland, PipeWire), bedient per Android-App oder Browser.
-Die Windows-Fassung liegt auf dem Zweig `main`.
+A mixer and stream deck for your PC, controlled from an Android tablet or any browser.
 
-## Pakete
+- **Mixer** with volume, mute and live levels for your output, your microphone and every app that plays sound
+- **Buttons** for key combos, media keys, programs, websites, sounds, OBS, text snippets and screenshots
+- **Bleep** (hold a button and your voice is replaced by a beep, even what you said just before pressing)
+- **OBS** scenes, stream, recording, virtual camera, source mute and **clips** of the last 15 s to 3 min
+- **System monitor** for CPU, GPU, memory, network, drives and the busiest programs
+- **Soundboard** that plays into your microphone, so others hear it too
+- Works over your home network. The tablet app is included and is offered for download by the PC.
+
+The interface is available in English, German, Turkish, French, Spanish, Polish and Russian.
+
+## Platforms
+
+| | Windows | Linux |
+|---|---|---|
+| Branch | `main` | `linux` |
+| Tested on | Windows 11 | Arch Linux, Hyprland (Wayland), PipeWire |
+| Mixer | WASAPI | PipeWire (via pipewire-pulse) |
+| Virtual microphone | Steam Streaming Microphone | built in: **Raku-Mikrofon** |
+| Soundboard into the mic | Soundpad | built in |
+| Screenshots and uploads | ShareX | grim, slurp, wf-recorder, tesseract, hyprpicker, your own upload command |
+| Equalizer | Equalizer APO | not yet |
+| Start with the system | registry (Run key) | systemd user service |
+
+Both versions share the same tablet app, web interface and protocol.
+
+## Getting started
+
+### Windows
+
+You need [Rust](https://rustup.rs) and [Node.js](https://nodejs.org).
+
+    git checkout main
+    node android/build.mjs
+    cargo build --release
+    target\release\raku-deck.exe
+
+Optional: Steam (for the virtual microphone), Soundpad, ShareX, Equalizer APO, OBS.
+
+### Linux
 
     sudo pacman -S --needed rustup nodejs wtype playerctl wl-clipboard xdg-utils grim slurp \
-        wf-recorder tesseract tesseract-data-deu hyprpicker ffmpeg
+        wf-recorder tesseract tesseract-data-eng hyprpicker ffmpeg
     rustup default stable
 
-Nötig sind außerdem PipeWire mit `pipewire-pulse` und Hyprland. Fehlt ein Programm, meldet Raku Deck,
-welches Paket es braucht.
-
-## Starten
-
+    git checkout linux
     node android/build.mjs
     cargo build --release
     target/release/raku-deck
 
-Diese Reihenfolge ist wichtig: Das APK wird in das Programm eingebettet und von ihm zum Download angeboten.
-Das fertige APK liegt im Repository; `node android/build.mjs` braucht es nur nach Änderungen an der App
-oder an `web/` (siehe Android-App).
+PipeWire with `pipewire-pulse` is required. If a tool is missing, Raku Deck tells you which package to install
+and keeps running.
 
-Die Bedienseite öffnet sich am PC. **⚙ > System > Tablet verbinden** zeigt zwei QR-Codes: Code 1 lädt die App aufs Tablet,
-Code 2 wird in der App gescannt. Tasten legst du am PC mit dem Stift ✏️ oben rechts an; ein Rechtsklick auf eine Taste öffnet sie direkt zum Bearbeiten.
-Dort gibt es eine Live-Vorschau, Aktionen nach Gruppen mit Suche und das Aufnehmen von Tastenkombinationen.
-Die Einstellungen (⚙) haben eine Suche über alle Bereiche.
+### Both
 
-Ohne QR-Code: In der App **Im Netzwerk suchen** antippen und den PC wählen. Am PC erscheint dann „Erlauben / Ablehnen“
-(ist die PC-Seite zu, öffnet Raku Deck sie). Die Suche läuft über UDP-Port 7271 und verrät nur Name und Port, nie den Schlüssel.
-Es gibt immer nur eine offene Anfrage; nach einer Ablehnung wartet das Gerät 10 Sekunden.
+The order matters: the APK is embedded in the program, which offers it for download. A built APK is already in
+the repository, so `node android/build.mjs` is only needed after changing the app or `web/` (see Android app).
 
-Im Bearbeiten-Modus lassen sich Tasten auf beliebige Plätze ziehen (auch am Tablet). Die Aktion **Ordner** macht
-aus einer Taste ein eigenes Menü: Tasten darauf ziehen legt sie hinein, ein Tipp öffnet es.
+The control page opens on the PC. **⚙ > System > Connect tablet** shows two QR codes: code 1 installs the app on
+the tablet, code 2 is scanned in the app.
 
-**Mit dem System starten** (⚙ > System) legt den systemd-Dienst `~/.config/systemd/user/raku-deck.service` an.
-Er startet mit der grafischen Sitzung (Hyprland unter uwsm). Ohne uwsm geht auch `exec-once = raku-deck --autostart`
-in der Hyprland-Konfiguration.
+Without a QR code: tap **Search the network** in the app and pick your PC. The PC then asks **Allow / Decline**
+(if the PC page is closed, Raku Deck opens it). Discovery uses UDP port 7271 and only reveals the name and port,
+never the key. Only one request can be open at a time; after a denial the device waits 10 seconds.
 
-## Raku-Mikrofon
+## Using it
 
-Raku Deck legt ein virtuelles Mikrofon **„Raku-Mikrofon“** an, solange **Auspiepen > Raku-Mikrofon** oder
-**Soundboard > Ins Raku-Mikrofon spielen** an ist. Wähle es in Discord, OBS und Spielen als Mikrofon.
-Hinein laufen deine Stimme und die Sounds; PipeWire mischt sie. Beim Beenden verschwindet es wieder.
+Create buttons on the PC with the pencil ✏️ in the top right; right-click a button to edit it directly. The editor
+has a live preview, actions grouped with search, and can record key combos. Settings (⚙) have a search across
+all sections.
 
-Die Taste **Auspiepen** wirkt, solange sie gehalten wird. Ohne Raku-Mikrofon wird das Mikrofon stumm.
-Mit Raku-Mikrofon läuft die Stimme verzögert, und beim Drücken verschwindet auch, was kurz davor gesagt wurde.
-Aufgezeichnet wird nichts, die Verzögerung liegt nur im Arbeitsspeicher. Ist Auspiepen aus, aber
-„Ins Raku-Mikrofon spielen“ an, kommt die Stimme ohne Verzögerung durch.
+In edit mode you can drag buttons to any slot, on the tablet too. The **Folder** action turns a button into its
+own menu: drag buttons onto it to put them inside, tap it to open it.
 
-## Zwischenablage und Aufnahmen
+### Virtual microphone and bleeping
 
-**Text einfügen** setzt einen gespeicherten Text ins aktive Fenster. Ein **Merkplatz** merkt sich beim Halten das gerade
-Kopierte und fügt es beim Tippen ein (nur Text). **Aufnahme** macht Bildschirmfotos (Bereich, Bildschirm, Fenster),
-Videos und GIFs (zweiter Druck beendet), erkennt Text in einem Bereich und holt Farben vom Bildschirm.
-Bilder landen in `~/Pictures/Screenshots` und in der Zwischenablage. Unter **Einstellungen > Deck > Fertige Ordner**
-gibt es für beides einen fertigen Ordner. Gemerktes liegt unverschlüsselt in `~/.local/share/raku-deck/clips.json`
-und geht nicht ans Tablet.
+Hold the **Bleep** button to cover what you say. Without a virtual microphone, your microphone is simply muted
+while you hold it.
 
-**Hochladen** übernimmt ein eigener **Upload-Befehl** (⚙ > OBS und Clips, nur am PC einstellbar). Er bekommt den
-Dateipfad als letztes Argument; was er ausgibt, landet als Link in der Zwischenablage. Zugangsdaten gehören in
-das Skript, nicht ins Deck. Ein Beispiel für Nextcloud:
+With a virtual microphone, your voice runs through Raku Deck with a short delay, so the bleep also covers what you
+said just before pressing. Select the virtual microphone in Discord, OBS and games:
 
-    #!/bin/sh
-    # ~/bin/hochladen.sh, ausführbar machen mit chmod +x
-    set -e
-    name=$(basename "$1")
-    curl -sf -u "benutzer:app-passwort" -T "$1" "https://cloud.example.org/remote.php/dav/files/benutzer/screenshots/$name"
-    curl -sf -u "benutzer:app-passwort" -H "OCS-APIRequest: true" \
-        -d "path=/screenshots/$name&shareType=3" \
-        "https://cloud.example.org/ocs/v2.php/apps/files_sharing/api/v1/shares?format=json" \
-        | sed -n 's/.*"url":"\([^"]*\)".*/\1/p' | sed 's/\\//g'
+- **Windows:** turn on **Settings > Bleep > Raku microphone** and pick
+  “Microphone (Steam Streaming Microphone)”. It comes with Steam Remote Play.
+- **Linux:** Raku Deck creates **“Raku-Mikrofon”** itself while **Bleep > Raku microphone** or
+  **Soundboard > Play into the Raku microphone** is on, and removes it when it quits. Sounds go in with 6 dB of
+  headroom so they don't clip next to your voice. With bleeping off, your voice passes through without delay.
 
-## Clips
+Nothing is recorded; the delay only lives in memory.
 
-Die Taste **OBS-Clip speichern** sichert die letzten 15 s, 30 s, 1 min oder 3 min als MP4 im Aufnahme-Ordner von OBS
-(`Clip JJJJ-MM-TT HH-MM-SS (30 s).mp4`). Dafür muss OBS laufen. Sobald das Deck eine Clip-Taste hat, stellt es den
-Replay-Puffer von OBS auf 3 Minuten und startet ihn. Läuft er schon kürzer, meldet es das nur. Der Clip wird mit
-ffmpeg ohne Neukodieren zugeschnitten (am Schlüsselbild davor, also eher etwas länger) und danach mit dem
-Upload-Befehl hochgeladen. Abschalten unter **Einstellungen > OBS und Clips**. Einen fertigen Ordner gibt es dort auch.
+### Soundboard
 
-Die Taste **OBS-Virtual-Cam an/aus** schaltet die virtuelle Kamera von OBS ein und aus; sie leuchtet, solange die
-Kamera läuft. Auch im OBS-Bereich der Seite gibt es dafür eine Kachel.
+Put mp3, wav, ogg, flac or m4a files in the `sounds` folder; they show up by themselves. On Windows, Soundpad plays
+them into your microphone. On Linux, Raku Deck does it itself.
 
-## Noch nicht unter Linux
+### Clipboard and screenshots
 
-- **Equalizer**: ausgeblendet. Alte EQ-Tasten laden weiter und melden das beim Drücken.
-- **Soundpad**: entfällt; das Soundboard spielt selbst ins Raku-Mikrofon. Alte Soundpad-Tasten melden das.
-- ShareX-Aufgaben ohne Gegenstück (scrollende Aufnahme, an den Bildschirm heften, Verlauf).
+**Paste text** types a saved text into the active window. A **clip slot** remembers what you just copied when you
+hold it, and pastes it when you tap it (text only). Saved clip slots are stored unencrypted on the PC and never sent to the
+tablet.
 
-## Android-App
+Screenshots, screen recordings, GIFs, text recognition and color picking are available as button actions.
+Windows uses ShareX. On Linux, pictures go to `~/Pictures/Screenshots` and to the clipboard. For uploads, set an
+**upload command** (**Settings > OBS and clips**, PC only). It gets the file path as its last argument, and
+whatever it prints ends up in the clipboard as the link. Keep credentials in your script, not in Raku Deck.
+**Settings > Deck > Ready-made folders** creates folders for both.
 
-`android/build.mjs` lädt beim ersten Mal rund 400 MB Werkzeuge nach `~/.cache/raku-deck-build`.
-Für ein Update dort `VERSION.code` erhöhen und danach das Programm bauen: Ab Version 1.3 zeigt die App beim
-Verbinden **App aktualisieren** an, lädt das neue APK vom PC und übergibt es dem Android-Installer.
+### OBS and clips
 
-Die App zeigt die Oberfläche aus ihrem APK. Änderungen an `web/` erreichen das Tablet also erst mit einem neuen APK.
+Raku Deck connects to OBS through the built-in obs-websocket (v5). It reads the port and password from the OBS
+settings, so there is nothing to set up besides **Tools > WebSocket Server Settings > Enable** in OBS.
 
-`android/signing/` enthält den Signaturschlüssel. Gut aufheben und nicht veröffentlichen: Ohne ihn
-nimmt Android keine Updates an, die App müsste dann neu installiert werden. Er liegt nicht im Repository.
-Kommst du von Windows, kopiere den Ordner von dort hierher. Ohne Schlüssel bricht das Bauskript ab;
-`node android/build.mjs --neuer-schluessel` legt nur auf ausdrücklichen Wunsch einen neuen an.
+**Save OBS clip** keeps the last 15 s, 30 s, 1 min or 3 min as an MP4 in the OBS recording folder
+(`Clip YYYY-MM-DD HH-MM-SS (30 s).mp4`). As soon as the deck has a clip button, it sets the OBS replay buffer to
+3 minutes and starts it. The clip is trimmed without re-encoding and then uploaded (ShareX on Windows, your upload
+command on Linux). You can turn the upload off in **Settings > OBS and clips**.
 
-## Daten
+**Toggle OBS Virtual Camera** turns the OBS virtual camera on and off; the button lights up while it runs.
 
-Alles liegt in `~/.local/share/raku-deck` (bzw. `$XDG_DATA_HOME/raku-deck`). Eine `deck.json` von Windows
-lässt sich hineinkopieren; Gerätekennungen von Windows werden dabei auf „Standardgerät“ zurückgesetzt.
+## Android app
 
-- `deck.json`: Tasten, Port, geheimer Schlüssel und Upload-Befehl. Schlüssel ändern: Datei bei beendeter App bearbeiten.
-- `sounds/`: Dateien für das Soundboard (mp3, wav, ogg, flac, m4a)
-- `images/`: Bilder der Tasten. Unbenutzte werden beim Start gelöscht.
+`android/build.mjs` builds the APK without Android Studio or Gradle. On first run it downloads about 400 MB of
+freely licensed tools (JDK, aapt2, r8, apksig, Android classes, ZXing) to `%LOCALAPPDATA%\raku-deck-build` on
+Windows or `~/.cache/raku-deck-build` on Linux. After that a build takes seconds.
 
-## Sicherheit
+To ship an update, raise `VERSION.code` in the build script, then build the program. From version 1.3 on, the app
+shows **Update app** when it connects, downloads the new APK from the PC and hands it to the Android installer.
 
-Wer den Schlüssel hat, kann die gespeicherten Tasten auslösen und ausblenden,
-Geräte wählen und Einstellungen ändern. Neue Tasten anlegen, beliebige Programme
-starten, Tastenkombinationen senden oder den Upload-Befehl ändern geht nur vom PC selbst.
-Die Verbindung ist unverschlüsseltes HTTP, also nur im eigenen Netz benutzen.
+The app shows the interface from its APK, so changes to `web/` only reach the tablet with a new APK.
 
-## Aufbau
+`android/signing/` holds the signing key. It is not part of the repository. Keep it safe and private: Android only
+accepts updates signed with the same key, otherwise the app has to be reinstalled. When moving between Windows and
+Linux, copy this folder along. On Linux the build script stops if the key is missing;
+`node android/build.mjs --neuer-schluessel` creates a new one only when you ask for it.
 
-- `src/pulse.rs`: Verbindung zu pipewire-pulse: Geräte, App-Ströme, Lautstärke, Module, Pegel
-- `src/audio.rs`: Mischpult
-- `src/appinfo.rs`: Name, Symbol und Farbe der Apps (aus .desktop-Dateien und dem Icon-Thema)
-- `src/rakumic.rs`: Raku-Mikrofon (Null-Sink plus Remap-Source)
-- `src/censor.rs`: Auspiepen, verzögerte Stimme mit Piep
-- `src/monitor.rs`: Sich selbst hören (Loopback)
-- `src/obs.rs`: OBS (obs-websocket v5), Replay-Puffer
-- `src/clip.rs`: Clips zuschneiden (ffmpeg, ohne Neukodieren)
-- `src/video.rs`: GIF-Hintergründe in Videos umwandeln (ffmpeg)
-- `src/sysmon.rs`: System-Monitor (misst nur, solange er offen ist; NVIDIA über NVML)
-- `src/autostart.rs`: Mit dem System starten (systemd --user)
-- `src/actions.rs`: Tasten (wtype), Medien (playerctl), Programme, Sounds
-- `src/clipboard.rs`: Zwischenablage (wl-clipboard)
-- `src/shot.rs`: Aufnahmen und Hochladen
-- `src/tools.rs`: Externe Programme starten, fehlende Pakete nennen
-- `src/images.rs`: Bilder für Tasten
-- `src/discovery.rs`: Antwort auf die Suche der App im WLAN
-- `src/pairing.rs`: Verbinden per Freigabe am PC
-- `src/main.rs`: Webserver und Konfiguration
-- `web/`: Oberfläche, steckt im Programm und im APK
-- `web/i18n.js`: Übersetzungen; `node check-i18n.mjs` meldet fehlende Texte
-- `android/`: Android-Hülle mit QR-Scanner (Java) und Bauskript
+## Data
 
-Zum Testen: `RAKU_DATA`, `RAKU_BIND`, `RAKU_NO_BROWSER`, `RAKU_AUTOSTART_DIR` (Umgebungsvariablen).
-Tests, die PipeWire, Wayland oder die Grafikkarte brauchen, laufen mit `cargo test -- --include-ignored --test-threads=1`.
+| | Windows | Linux |
+|---|---|---|
+| Folder | `%APPDATA%\raku-deck` | `~/.local/share/raku-deck` |
+
+- `deck.json`: buttons, port, secret key (and on Linux the upload command). To change the key, edit the file
+  while Raku Deck is closed.
+- `sounds`: files for the soundboard
+- `images`: button images. Unused ones are deleted at startup.
+- `clips.json`: clip slots
+- Windows only: `eq-backup`, a copy of the Equalizer APO `config.txt` before the first change of each session
+
+A `deck.json` from Windows can be copied to Linux. Device choices are reset to the default device there.
+
+## Security
+
+Anyone with the key can trigger and hide the saved buttons, choose devices and change settings. Creating new
+buttons, starting arbitrary programs, sending key combos and changing the upload command only work from the PC
+itself. The connection is unencrypted HTTP, so only use it on your own network.
+
+## Development
+
+- `web/`: interface, embedded in the program and the APK
+- `web/i18n.js`: translations; `node check-i18n.mjs` reports missing texts
+- `android/`: Android shell with QR scanner (Java) and build script
+- `src/`: the server in Rust (axum, tokio). `main.rs` holds the web server and configuration; the other modules
+  are listed at the top of each file.
+
+For testing, these environment variables help: `RAKU_DATA` (data folder), `RAKU_BIND` (address to listen on),
+`RAKU_NO_BROWSER` (don't open the browser). Windows also has `RAKU_EQ_DIR` and `RAKU_SOUNDPAD_PIPE`, Linux has
+`RAKU_AUTOSTART_DIR`.
+
+Tests that need real devices are marked `#[ignore]`. On Linux they run with
+`cargo test -- --include-ignored --test-threads=1` and briefly create PipeWire devices.
