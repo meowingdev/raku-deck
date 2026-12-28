@@ -534,7 +534,7 @@ async fn run() -> Result<(), String> {
         system,
         clips,
         kept: Mutex::new(kept),
-        audio_tx: audio::start(selection.clone(), mixer.clone(), meters.clone(), icons.clone(), devices.clone()),
+        audio_tx: audio::start(pulse.clone(), selection.clone(), mixer.clone(), meters.clone(), icons.clone(), devices.clone()),
         clipping: AtomicBool::new(false),
         pairing: pairing::Pairing::new(topic()),
         local_clients: AtomicUsize::new(0),
