@@ -43,9 +43,26 @@ pub fn remove(p: &Pulse) {
     }
 }
 
+/// Nur ein vorhandenes, echtes Mikrofon darf ins Raku-Mikrofon. Das Raku-Mikrofon selbst
+/// (etwa als Standard-Eingang gewählt) gäbe eine Rückkopplung.
+fn real_mic(name: &str, sources: &[String]) -> Result<(), String> {
+    if name == SOURCE || name.starts_with(SINK) {
+        return Err("Bitte ein echtes Mikrofon als Quelle wählen".into());
+    }
+    if !sources.iter().any(|s| s == name) {
+        return Err(format!("Mikrofon „{name}“ nicht gefunden"));
+    }
+    Ok(())
+}
+
 /// Stimme ohne Verzögerung ins Raku-Mikrofon.
 pub fn passthrough(p: &Pulse, mic: Option<&str>) -> Result<u32, String> {
-    let source = mic.unwrap_or("@DEFAULT_SOURCE@");
+    let source = match mic {
+        Some(m) => m.to_string(),
+        None => p.defaults()?.1,
+    };
+    let sources: Vec<String> = p.sources()?.into_iter().map(|n| n.name).collect();
+    real_mic(&source, &sources)?;
     p.load_module(
         "module-loopback",
         &format!("source={source} sink={SINK} latency_msec=20 source_dont_move=true sink_dont_move=true sink_input_properties=media.name=raku_deck_voice {MARK}"),
@@ -123,6 +140,17 @@ mod tests {
 
     fn count(p: &Pulse) -> usize {
         p.sources().unwrap().iter().filter(|n| n.name == SOURCE).count()
+    }
+
+    #[test]
+    fn only_real_microphones_feed_the_raku_mic() {
+        let sources = ["alsa_input.usb-mic".to_string(), SOURCE.to_string()];
+        assert_eq!(real_mic("alsa_input.usb-mic", &sources), Ok(()));
+        // Standard-Eingang ist das Raku-Mikrofon selbst: Schleife
+        assert!(real_mic(SOURCE, &sources).unwrap_err().contains("echtes Mikrofon"));
+        assert!(real_mic("raku_mic_in.monitor", &sources).is_err());
+        // Unbekannt (oder ein Versuch, Modul-Argumente einzuschleusen)
+        assert!(real_mic("x sink=raku_mic_in", &sources).is_err());
     }
 
     #[test]

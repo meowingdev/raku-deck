@@ -5,6 +5,7 @@
 const LANGS = { de: "Deutsch", en: "English", tr: "Türkçe", fr: "Français", es: "Español", pl: "Polski", ru: "Русский" };
 const T = {
   // en, tr, fr, es, pl, ru
+  "Mikrofon „{x}“ nicht gefunden": ["Microphone “{x}” not found", "“{x}” mikrofonu bulunamadı", "Micro « {x} » introuvable", "No se encontró el micrófono «{x}»", "Nie znaleziono mikrofonu „{x}”", "Микрофон «{x}» не найден"],
   "„{x}“ nicht gefunden": ["“{x}” not found", "“{x}” bulunamadı", "« {x} » introuvable", "No se encontró «{x}»", "Nie znaleziono „{x}”", "«{x}» не найдено"],
   "PC": ["PC", "PC", "PC", "PC", "PC", "ПК"],
   "Standardgerät": ["Default device", "Varsayılan aygıt", "Périphérique par défaut", "Dispositivo predeterminado", "Urządzenie domyślne", "Устройство по умолчанию"],
