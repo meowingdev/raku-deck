@@ -58,10 +58,18 @@ struct Settings {
     password: String,
 }
 
+/// Wo OBS seine WebSocket-Einstellungen ablegt: normal installiert, dann als Flatpak.
+fn config_candidates(home: &std::path::Path, xdg_config: Option<std::path::PathBuf>) -> Vec<std::path::PathBuf> {
+    let rel = "obs-studio/plugin_config/obs-websocket/config.json";
+    let config = xdg_config.filter(|p| p.is_absolute()).unwrap_or_else(|| home.join(".config"));
+    vec![config.join(rel), home.join(".var/app/com.obsproject.Studio/config").join(rel)]
+}
+
 fn settings() -> Settings {
     let read = || -> Option<Value> {
-        let base = std::env::var_os("APPDATA")?;
-        let file = std::path::Path::new(&base).join(r"obs-studio\plugin_config\obs-websocket\config.json");
+        let home = std::path::PathBuf::from(std::env::var_os("HOME")?);
+        let xdg = std::env::var_os("XDG_CONFIG_HOME").map(std::path::PathBuf::from);
+        let file = config_candidates(&home, xdg).into_iter().find(|f| f.is_file())?;
         serde_json::from_slice(&std::fs::read(file).ok()?).ok()
     };
     let v = read().unwrap_or_default();
@@ -368,6 +376,16 @@ fn response(st: &mut State, d: &Value, errors: &broadcast::Sender<String>) -> Ve
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_linux_and_flatpak_config() {
+        let home = std::path::Path::new("/home/x");
+        let c = config_candidates(home, None);
+        assert_eq!(c[0], std::path::PathBuf::from("/home/x/.config/obs-studio/plugin_config/obs-websocket/config.json"));
+        assert_eq!(c[1], std::path::PathBuf::from("/home/x/.var/app/com.obsproject.Studio/config/obs-studio/plugin_config/obs-websocket/config.json"));
+        let c = config_candidates(home, Some(std::path::PathBuf::from("/cfg")));
+        assert_eq!(c[0], std::path::PathBuf::from("/cfg/obs-studio/plugin_config/obs-websocket/config.json"));
+    }
 
     /// Spielt OBS nach: Anmeldung prüfen, Listen liefern, Szenenwechsel bestätigen.
     #[tokio::test]
