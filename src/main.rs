@@ -528,7 +528,7 @@ async fn run() -> Result<(), String> {
     let censor_tx = censor::start(config.settings.censor(), pulse.clone(), censor.clone(), errors.clone());
     let raku_mic = rakumic::RakuMic::new(pulse.clone());
     let app = Arc::new(App {
-        monitor_tx: monitor::start(config.settings.monitor(), censor_tx.clone(), monitor.clone()),
+        monitor_tx: monitor::start(config.settings.monitor(), censor_tx.clone(), pulse.clone(), monitor.clone()),
         monitor,
         system_tx: sysmon::start(system.clone()),
         system,
