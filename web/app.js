@@ -10,7 +10,7 @@ const store = {
   get(k, d) { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } },
   set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* privater Modus */ } },
 };
-const S = { clips: [], mixer: [], icons: {}, deck: [], eq: {}, obs: {}, sounds: [], pad: {}, hello: {}, devices: {}, settings: null, censor: {}, monitor: {} };
+const S = { clips: [], mixer: [], icons: {}, deck: [], eq: {}, obs: {}, sounds: [], hello: {}, devices: {}, settings: null, censor: {}, monitor: {} };
 
 const clamp = (v) => Math.min(1, Math.max(0, v));
 const calm = matchMedia("(prefers-reduced-motion: reduce)");
@@ -226,8 +226,15 @@ const on = {
     $("pcopts").hidden = !d.local;
     $("connectcard").hidden = !d.local;
     offerUpdate();
-    for (const id of ["connect", "opensounds", "devicebox", "padopts"]) $(id).hidden = !d.local;
-    if (d.local) renderDevices();
+    for (const id of ["connect", "opensounds", "devicebox", "padopts", "uploadcard"]) $(id).hidden = !d.local;
+    // Den Equalizer gibt es nicht überall; er bleibt dann ganz verborgen.
+    for (const n of document.querySelectorAll("[data-eq]")) n.hidden = !d.eq;
+    fillActions($("actionsearch").value);
+    if (d.local) {
+      renderDevices();
+      renderSoundOptions();
+      if (document.activeElement !== $("setupload")) $("setupload").value = d.uploadCommand || "";
+    }
   },
   error: (d) => toast(tServer(d)),
   image(d) { uploads.get(d.id)?.(d); },
@@ -239,7 +246,6 @@ const on = {
   eq(d) { S.eq = d || {}; renderEq(); renderPressed(); },
   obs(d) { S.obs = d || {}; renderObs(); renderPressed(); },
   sounds(d) { S.sounds = d || []; renderSounds(); },
-  soundpad(d) { S.pad = d || {}; renderSoundpad(); },
   devices(d) { S.devices = d || {}; renderSettings(); },
   settings(d) {
     const columns = S.settings?.columns;
@@ -703,10 +709,10 @@ function keep(id) {
 
 /* Fertige Ordner zum Anlegen */
 const TEMPLATES = {
-  sharex: ["ShareX", "camera", "cobalt", () => [
+  sharex: [t("Aufnahme"), "camera", "cobalt", () => [
     ["Bereich", "shot_region", "teal", "RectangleRegion"], ["Bildschirm", "shot_screen", "teal", "PrintScreen"], ["Fenster", "shot_window", "teal", "ActiveWindow"],
     ["Video", "shot_video", "red", "ScreenRecorder"], ["GIF", "shot_gif", "red", "ScreenRecorderGIF"], ["Text erkennen", "shot_ocr", "plum", "OCR"],
-    ["Hochladen", "cloud", "copper", "ClipboardUpload"], ["Verlauf", "history", "ash", "OpenHistory"], ["Bilderordner", "gallery", "ash", "OpenScreenshotsFolder"],
+    ["Hochladen", "cloud", "copper", "ClipboardUpload"], ["Bilderordner", "gallery", "ash", "OpenScreenshotsFolder"],
   ].map(([label, icon, color, task]) => ({ label: t(label), icon, color, action: { type: "sharex", task } }))],
   obsclip: ["Clips", "record", "red", () => [[15, "15 s"], [30, "30 s"], [60, "1 min"], [180, "3 min"]]
     .map(([seconds, label]) => ({ label, icon: "record", color: "red", action: { type: "obs_clip", seconds } }))],
@@ -935,10 +941,9 @@ const same = (list) => (list || []).map((x) => [x, x]);
 const PRESETS = () => same((S.eq.presets || []).map((p) => p.name));
 const SHAREX = [
   ["RectangleRegion", t("Bereich aufnehmen")], ["PrintScreen", t("Ganzen Bildschirm aufnehmen")], ["ActiveWindow", t("Aktives Fenster aufnehmen")],
-  ["ScrollingCapture", t("Scrollende Aufnahme")], ["ScreenRecorder", t("Video aufnehmen (Start/Stopp)")], ["ScreenRecorderGIF", t("GIF aufnehmen (Start/Stopp)")],
+  ["ScreenRecorder", t("Video aufnehmen (Start/Stopp)")], ["ScreenRecorderGIF", t("GIF aufnehmen (Start/Stopp)")],
   ["StopScreenRecording", t("Aufnahme beenden")], ["OCR", t("Text aus Bild erkennen")], ["ScreenColorPicker", t("Farbe vom Bildschirm holen")],
-  ["PinToScreen", t("An den Bildschirm heften")], ["ClipboardUpload", t("Zwischenablage hochladen")], ["OpenHistory", t("Verlauf öffnen")],
-  ["OpenScreenshotsFolder", t("Bilderordner öffnen")],
+  ["ClipboardUpload", t("Zwischenablage hochladen")], ["OpenScreenshotsFolder", t("Bilderordner öffnen")],
 ];
 const SHAREX_ICONS = {
   RectangleRegion: "shot_region", PrintScreen: "shot_screen", ActiveWindow: "shot_window", ScrollingCapture: "shot_scroll",
@@ -963,14 +968,15 @@ const ACTIONS = {
   open: [t("Programm, Ordner oder Webseite öffnen"), { target: [t("Pfad oder Adresse")], args: [t("Startparameter (optional)"), null, true] }],
   app_mute: [t("Kanal stummschalten"), { id: [t("Kanal"), MIXER] }],
   sound: [t("Sound abspielen"), { file: [t("Datei"), () => same(S.sounds)] }],
-  soundpad_sound: [t("Sound aus Soundpad abspielen"), { url: [t("Sound"), () => (S.pad.sounds || []).map((s) => [s.url, s.title])] }],
+  // Nur noch für alte Tasten aus der Windows-Fassung, siehe hiddenActions().
+  soundpad_sound: [t("Sound aus Soundpad abspielen"), { url: [t("Sound")] }],
   sound_stop: [t("Alle Sounds stoppen"), {}],
   censor: [t("Auspiepen (gedrückt halten)"), {}],
   monitor: [t("Mich selbst hören an/aus"), {}],
   folder: [t("Ordner (eigenes Menü)"), {}],
   paste: [t("Text einfügen"), { text: [t("Text"), null, false, true] }],
   clip: [t("Merkplatz (halten: merken, tippen: einfügen)"), {}],
-  sharex: [t("ShareX"), { task: [t("Aufgabe"), () => SHAREX] }],
+  sharex: [t("Aufnahme"), { task: [t("Aufgabe"), () => SHAREX] }],
   eq_solo: [t("EQ-Preset allein aktivieren"), { preset: [t("Preset"), PRESETS] }],
   eq_toggle: [t("EQ-Preset an/aus"), { preset: [t("Preset"), PRESETS] }],
   obs_scene: [t("OBS-Szene wechseln"), { scene: [t("Szene"), () => same(S.obs.scenes)] }],
@@ -987,18 +993,22 @@ let current = null, color = "ash", symbol = "";
 /* Aktionen nach Gruppen, mit Suche. Passt die gewählte Aktion nicht zur Suche, wird der erste Treffer gewählt. */
 const ACTION_GROUPS = [
   [t("Audio"), ["app_mute", "media", "monitor", "censor"]],
-  [t("Sounds"), ["sound", "soundpad_sound", "sound_stop"]],
+  [t("Sounds"), ["sound", "sound_stop"]],
   [t("OBS"), ["obs_scene", "obs_stream", "obs_record", "obs_virtualcam", "obs_mute", "obs_clip"]],
   [t("Equalizer"), ["eq_solo", "eq_toggle"]],
-  [t("Windows"), ["hotkey", "open"]],
-  [t("Zwischenablage"), ["paste", "clip", "sharex"]],
+  [t("PC"), ["hotkey", "open", "sharex"]],
+  [t("Zwischenablage"), ["paste", "clip"]],
   [t("Deck"), ["folder"]],
 ];
+/** Aktionen, die es hier nicht gibt; alte Tasten damit laden trotzdem. */
+const hiddenActions = () => new Set(["soundpad_sound", ...(S.hello.eq ? [] : ["eq_solo", "eq_toggle"])]);
 function fillActions(query = "") {
   const q = query.trim().toLocaleLowerCase(LANG);
   const was = form.type.value;
-  const rest = Object.keys(ACTIONS).filter((k) => !ACTION_GROUPS.some(([, keys]) => keys.includes(k)));
-  const groups = [...ACTION_GROUPS, [t("Weitere"), rest]].map(([name, keys]) => {
+  const hidden = hiddenActions();
+  const rest = Object.keys(ACTIONS).filter((k) => !hidden.has(k) && !ACTION_GROUPS.some(([, keys]) => keys.includes(k)));
+  const shown = ACTION_GROUPS.map(([name, keys]) => [name, keys.filter((k) => !hidden.has(k))]);
+  const groups = [...shown, [t("Weitere"), rest]].map(([name, keys]) => {
     const g = el("optgroup");
     g.label = name;
     for (const k of keys) {
@@ -1383,20 +1393,19 @@ function renderSounds() {
     : t("Noch keine Sounds. Lege am PC Dateien (mp3, wav, ogg, flac, m4a) in den Sounds-Ordner, sie erscheinen hier von selbst.");
   tiles($("soundgrid"), $("sounds"), S.sounds.map((f, i) => ({ key: f, label: f.replace(/\.[^.]+$/, ""), color: hues[i % hues.length] })), (d) => act({ type: "sound", file: d.key }));
 }
-function renderSoundpad() {
-  const { status, mic, monitor, sounds = [] } = S.pad;
-  const down = { off: t("Soundpad läuft nicht."), stuck: t("Soundpad antwortet nicht.") }[status];
-  $("padinfo").textContent = !status ? "" : down
-    ? `${down} ${mic ? t("Bis es wieder da ist, hörst nur du die Sounds.") : t("Sounds hörst nur du.")}`
-    : mic ? t("Soundpad ist verbunden: Deine Sounds laufen über dein Mikrofon.") : t("Soundpad ist verbunden, der Mikrofon-Modus ist aus: Sounds hörst nur du.");
-  $("tomic").checked = !!mic;
-  $("monitor").checked = !!monitor;
+function renderSoundOptions() {
+  const { soundMic, soundMonitor } = S.hello;
+  $("tomic").checked = !!soundMic;
+  $("monitor").checked = !!soundMonitor;
   // Ohne Mikrofon hört man sich immer selbst.
-  $("monitorbox").hidden = !mic;
-  $("padtitle").hidden = !sounds.length;
-  tiles($("padgrid"), $("sounds"), sounds.map((s, i) => ({ key: s.url, label: s.title, color: hues[i % hues.length] })), (d) => act({ type: "soundpad_sound", url: d.key }));
+  $("monitorbox").hidden = !soundMic;
 }
-$("tomic").onchange = $("monitor").onchange = () => send({ t: "sound_mic", mic: $("tomic").checked, monitor: $("monitor").checked });
+$("tomic").onchange = $("monitor").onchange = () => {
+  S.hello = { ...S.hello, soundMic: $("tomic").checked, soundMonitor: $("monitor").checked };
+  renderSoundOptions();
+  send({ t: "sound_mic", mic: $("tomic").checked, monitor: $("monitor").checked });
+};
+$("setupload").onchange = (e) => send({ t: "upload_command", cmd: e.target.value });
 function renderDevices() {
   const { soundDevice, soundDevices } = S.hello;
   $("device").replaceChildren(new Option(t("Nichts, nur Standardausgabe"), ""), ...soundDevices.map((d) => new Option(d, d)));
@@ -1415,14 +1424,14 @@ function renderSettings() {
   const devices = (box, list = [], value) => {
     // Offene Auswahl nicht unter dem Finger austauschen.
     if (document.activeElement === box && box.value === (value || "") && box.options.length === list.length + 1) return;
-    box.replaceChildren(new Option(t("Standard von Windows"), ""), ...list.map((d) => new Option(d.name, d.id)));
+    box.replaceChildren(new Option(t("Standardgerät"), ""), ...list.map((d) => new Option(d.name, d.id)));
     if (value && !list.some((d) => d.id === value)) box.append(new Option(t("Gewähltes Gerät (nicht angeschlossen)"), value));
     box.value = value || "";
   };
-  // Das virtuelle Mikrofon ist das Ziel, nie die Quelle.
-  devices($("setmic"), S.devices.mics?.filter((d) => !d.name.includes("Steam Streaming Microphone")), s.mic);
-  devices($("setout"), S.devices.outs?.filter((d) => !d.name.includes("Steam Streaming Microphone")), s.out);
-  devices($("setselfout"), S.devices.outs?.filter((d) => !d.name.includes("Steam Streaming Microphone")), s.monitor_out);
+  // Das Raku-Mikrofon ist das Ziel, nie die Quelle; der Server lässt es schon weg.
+  devices($("setmic"), S.devices.mics, s.mic);
+  devices($("setout"), S.devices.outs, s.out);
+  devices($("setselfout"), S.devices.outs, s.monitor_out);
   $("setcensor").checked = s.censor;
   $("censoropts").hidden = !s.censor;
   $("templates").hidden = $("cliptemplate").hidden = !S.hello.local;
@@ -1470,7 +1479,7 @@ function sliderText() {
 function renderCensor() {
   const text = {
     running: t("Das Raku-Mikrofon läuft."),
-    no_cable: t("Das virtuelle Mikrofon fehlt. Es kommt mit Steam Remote Play."),
+    no_cable: t("Das Raku-Mikrofon ließ sich nicht anlegen. Läuft PipeWire?"),
     no_mic: t("Kein Mikrofon gefunden. Wähle oben dein echtes Mikrofon aus."),
     busy: t("Ein anderes Programm belegt das virtuelle Mikrofon."),
     error: t("Das Raku-Mikrofon konnte nicht starten. Raku Deck versucht es weiter."),

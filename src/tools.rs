@@ -19,7 +19,8 @@ fn package(program: &str) -> &str {
 }
 
 pub fn missing(program: &str) -> String {
-    format!("„{program}“ fehlt. Installieren: sudo pacman -S {}", package(program))
+    // Ein Platzhalter: So übersetzt die Oberfläche die Meldung.
+    format!("Programm fehlt. Installieren: sudo pacman -S {}", package(program))
 }
 
 fn failed(program: &str, e: std::io::Error) -> String {
@@ -87,10 +88,10 @@ mod tests {
 
     #[test]
     fn missing_program_names_package() {
-        assert_eq!(missing("wl-copy"), "„wl-copy“ fehlt. Installieren: sudo pacman -S wl-clipboard");
-        assert_eq!(missing("ffprobe"), "„ffprobe“ fehlt. Installieren: sudo pacman -S ffmpeg");
+        assert_eq!(missing("wl-copy"), "Programm fehlt. Installieren: sudo pacman -S wl-clipboard");
+        assert_eq!(missing("ffprobe"), "Programm fehlt. Installieren: sudo pacman -S ffmpeg");
         let e = run("raku-gibt-es-nicht", &[]).unwrap_err();
-        assert!(e.contains("„raku-gibt-es-nicht“ fehlt"), "{e}");
+        assert!(e.ends_with("sudo pacman -S raku-gibt-es-nicht"), "{e}");
     }
 
     #[test]

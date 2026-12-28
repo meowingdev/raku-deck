@@ -17,7 +17,7 @@
   <nav role="tablist" aria-label="Bereiche">
     <i id="pill"></i>
     <button role="tab" data-view="live" aria-selected="true">Live</button>
-    <button role="tab" data-view="eq" aria-selected="false">Equalizer</button>
+    <button role="tab" data-view="eq" aria-selected="false" data-eq hidden>Equalizer</button>
     <button role="tab" data-view="obs" aria-selected="false">OBS</button>
     <button role="tab" data-view="sounds" aria-selected="false">Sounds</button>
     <button role="tab" data-view="system" aria-selected="false">System</button>
@@ -75,10 +75,7 @@
       <button id="stopsounds">Alle stoppen</button>
     </div>
     <p id="soundinfo" class="note"></p>
-    <p id="padinfo" class="note"></p>
     <div id="soundgrid" class="grid"></div>
-    <h2 id="padtitle" hidden>Aus Soundpad</h2>
-    <div id="padgrid" class="grid"></div>
   </section>
 
   <section id="system" class="view scroll" hidden>
@@ -200,7 +197,7 @@
       <button type="button" data-set="audio" data-icon="headset">Audio</button>
       <button type="button" data-set="soundboard" data-icon="music">Soundboard</button>
       <button type="button" data-set="bleep" data-icon="bleep">Auspiepen</button>
-      <button type="button" data-set="eq" data-icon="sliders">Equalizer</button>
+      <button type="button" data-set="eq" data-icon="sliders" data-eq hidden>Equalizer</button>
       <button type="button" data-set="obs" data-icon="record">OBS und Clips</button>
       <button type="button" data-set="deck" data-icon="app">Deck</button>
       <button type="button" data-set="look" data-icon="gallery">Aussehen</button>
@@ -240,10 +237,10 @@
       <div class="card">
         <h3>Wiedergabe</h3>
 <div id="padopts" hidden>
-    <label class="switch"><input type="checkbox" id="tomic"><i></i>Ins Mikrofon spielen (über Soundpad)</label>
+    <label class="switch"><input type="checkbox" id="tomic"><i></i>Ins Raku-Mikrofon spielen</label>
     <label class="switch" id="monitorbox"><input type="checkbox" id="monitor"><i></i>Selbst mithören</label>
   </div>
-  <label id="devicebox" class="field" hidden>Zusätzlich ausgeben auf (nur ohne Mikrofon-Modus)
+  <label id="devicebox" class="field" hidden>Zusätzlich ausgeben auf
     <select id="device"></select>
   </label>
   <button id="opensounds" hidden>Sounds-Ordner öffnen</button>
@@ -259,7 +256,7 @@
 <div id="censoropts">
     <p id="censorinfo" class="note" role="status"></p>
     <p id="listeners" class="note" role="status"></p>
-    <p class="note">Wähle in Discord, OBS und Spielen als Mikrofon „Microphone (Steam Streaming Microphone)“. Deine Stimme kommt dort um die Verzögerung später an.</p>
+    <p class="note">Wähle in Discord, OBS und Spielen als Mikrofon „Raku-Mikrofon“. Deine Stimme kommt dort um die Verzögerung später an.</p>
     <label class="field"><span>Verzögerung <output id="delayout"></output></span><input type="range" id="setdelay" min="0" max="3000" step="100"></label>
     <label class="field">Ersatzton <select id="settone"><option value="beep">Piepton</option><option value="noise">Rauschen</option><option value="silence">Stille</option></select></label>
     <label class="field" id="pitchbox"><span>Tonhöhe <output id="pitchout"></output></span><input type="range" id="setpitch" min="200" max="4000" step="50"></label>
@@ -272,11 +269,11 @@
     <section data-set="eq">
       <h2>Equalizer</h2>
       <p class="note">Wie Tasten die Presets von Equalizer APO schalten.</p>
-      <div class="card">
+      <div class="card" data-eq hidden>
         <h3>Presets</h3>
         <label class="switch"><input type="checkbox" id="solo" checked><i></i>Immer nur eins aktiv</label>
       </div>
-      <div class="card">
+      <div class="card" data-eq hidden>
         <h3>Configuration Editor</h3>
         <label class="switch"><input type="checkbox" id="seteditor"><i></i>Offenen APO-Editor nach jeder Änderung neu starten</label>
       </div>
@@ -287,8 +284,13 @@
       <p class="note">Clips speichern die letzten Sekunden aus OBS. Dafür muss OBS laufen; das Deck stellt den Replay-Puffer auf 3 Minuten.</p>
       <div class="card">
         <h3>Clips</h3>
-        <label class="switch"><input type="checkbox" id="setclipupload"><i></i>Clips über ShareX hochladen</label>
+        <label class="switch"><input type="checkbox" id="setclipupload"><i></i>Clips mit dem Upload-Befehl hochladen</label>
         <div id="cliptemplate" class="row" hidden><button type="button" data-template="obsclip">Clip-Ordner anlegen</button></div>
+      </div>
+      <div class="card" id="uploadcard" hidden>
+        <h3>Hochladen</h3>
+        <p class="note">Ein Programm oder Skript, das Clips und Aufnahmen hochlädt, z. B. zu deiner Nextcloud. Es bekommt den Dateipfad als letztes Argument; was es ausgibt, landet als Link in der Zwischenablage. Zugangsdaten gehören ins Skript, nicht hierher.</p>
+        <label class="field">Upload-Befehl <input type="text" id="setupload" placeholder="z. B. ~/bin/hochladen.sh" autocomplete="off" spellcheck="false"></label>
       </div>
     </section>
 
@@ -304,7 +306,7 @@
       <div class="card" id="templates" hidden>
         <h3>Fertige Ordner</h3>
         <div class="row">
-          <button type="button" data-template="sharex">ShareX-Ordner anlegen</button>
+          <button type="button" data-template="sharex">Aufnahme-Ordner anlegen</button>
           <button type="button" data-template="clip">Zwischenablage-Ordner anlegen</button>
         </div>
       </div>
@@ -350,7 +352,7 @@
         <h3>Anzeige</h3>
         <fieldset><legend>Akzentfarbe</legend><div id="accents"></div></fieldset>
         <label class="field">Schriftgröße <select id="settext"><option value="small">Klein</option><option value="normal">Normal</option><option value="large">Groß</option></select></label>
-        <label class="field">Startseite <select id="setstart"><option value="live">Live</option><option value="eq">Equalizer</option><option value="obs">OBS</option><option value="sounds">Sounds</option><option value="system">System</option></select></label>
+        <label class="field">Startseite <select id="setstart"><option value="live">Live</option><option value="eq" data-eq hidden>Equalizer</option><option value="obs">OBS</option><option value="sounds">Sounds</option><option value="system">System</option></select></label>
         <label class="switch"><input type="checkbox" id="setwave"><i></i>Wellenband anzeigen</label>
         <label class="switch"><input type="checkbox" id="setclock"><i></i>Uhr anzeigen</label>
         <label class="switch"><input type="checkbox" id="setmotion"><i></i>Animationen</label>
@@ -384,7 +386,7 @@
       </div>
       <div class="card" id="pcopts" hidden>
         <h3>Raku Deck am PC</h3>
-        <label class="switch"><input type="checkbox" id="setautostart"><i></i>Mit Windows starten</label>
+        <label class="switch"><input type="checkbox" id="setautostart"><i></i>Mit dem System starten</label>
         <label class="switch"><input type="checkbox" id="setbrowser"><i></i>Beim Start den Browser öffnen</label>
         <button id="quit">Raku Deck beenden</button>
       </div>

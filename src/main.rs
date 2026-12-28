@@ -851,6 +851,8 @@ fn hello(app: &App, local: bool) -> Value {
         "uploadCommand": c.upload_command,
         "links": links,
         "soundDevice": c.sound_device,
+        "soundMic": c.sound_mic,
+        "soundMonitor": c.sound_monitor,
         "soundDevices": actions::sound_devices(app.pulse.as_ref()),
     })
 }

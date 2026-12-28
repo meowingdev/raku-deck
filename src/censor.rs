@@ -315,7 +315,7 @@ impl Capture {
         let spec = Spec { format: Format::F32le, channels: 1, rate };
         let block = bytes(rate, BLOCK_MS, 4);
         let attr = BufferAttr { maxlength: u32::MAX, tlength: u32::MAX, prebuf: u32::MAX, minreq: u32::MAX, fragsize: block };
-        let pulse = Simple::new(None, "Raku Deck", Direction::Record, Some(source), "Piepser: Mikrofon", &spec, None, Some(&attr))
+        let pulse = Simple::new(None, "Raku Deck", Direction::Record, Some(source), "Raku Deck Mikrofon", &spec, None, Some(&attr))
             .map_err(|e| Fault(Status::Error, format!("Piepser: Mikrofon lässt sich nicht öffnen: {e}")))?;
         Ok(Capture { pulse, buf: vec![0; block as usize] })
     }
@@ -343,7 +343,7 @@ impl Output {
         let spec = Spec { format: Format::S16le, channels: 2, rate };
         let block = bytes(rate, BLOCK_MS, 4);
         let attr = BufferAttr { maxlength: u32::MAX, tlength: bytes(rate, QUEUE_MS, 4), prebuf: block, minreq: block, fragsize: u32::MAX };
-        let pulse = Simple::new(None, "Raku Deck", Direction::Playback, Some(rakumic::SINK), "Piepser: Stimme", &spec, None, Some(&attr))
+        let pulse = Simple::new(None, "Raku Deck", Direction::Playback, Some(rakumic::SINK), "Raku Deck Stimme", &spec, None, Some(&attr))
             .map_err(|_| no_cable())?;
         Ok(Output { pulse })
     }
