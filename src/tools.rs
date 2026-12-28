@@ -94,12 +94,13 @@ pub fn spawn_detached_in(program: &str, args: &[&str], dir: Option<&std::path::P
 }
 
 /// Startet ein Programm, das das Deck selbst beendet (z. B. eine Bildschirmaufnahme).
+/// Seine Ausgabe geht ins Leere: Eine nie gelesene Pipe liefe voll und hielte es an.
 pub fn spawn(program: &str, args: &[&str]) -> Result<Child, String> {
     Command::new(expand(program))
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::null())
         .spawn()
         .map_err(|e| failed(program, e))
 }

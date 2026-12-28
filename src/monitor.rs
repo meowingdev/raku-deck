@@ -82,7 +82,7 @@ fn connect(p: &Pulse, source: &str, sink: &str, gain: f32) -> Result<u32, &'stat
     let args = format!(
         "source={source} sink={sink} latency_msec=30 source_dont_move=true sink_dont_move=true \
          sink_input_properties=media.name={NAME} source_output_properties=media.name={NAME} {}",
-        rakumic::MARK
+        rakumic::MONITOR_MARK
     );
     let m = p.load_module("module-loopback", &args).map_err(|_| "error")?;
     set_gain(p, gain);

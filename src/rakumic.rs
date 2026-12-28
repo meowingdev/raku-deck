@@ -12,6 +12,8 @@ pub const SOURCE: &str = "raku_mic";
 /// Steht in den Argumenten jedes Moduls, das Raku Deck lädt. So findet ein neuer Start die
 /// Reste eines abgestürzten.
 pub const MARK: &str = "raku_deck=1";
+/// Eigene Markierung fürs Mithören: Umbauen des Raku-Mikrofons lässt es in Ruhe.
+pub const MONITOR_MARK: &str = "raku_deck_monitor=1";
 
 fn ours(args: &str) -> bool {
     args.split_whitespace().any(|a| a == MARK || a == format!("sink_name={SINK}") || a == format!("source_name={SOURCE}"))
@@ -32,10 +34,20 @@ pub fn ensure(p: &Pulse) -> Result<(), String> {
     .inspect_err(|_| remove(p))
 }
 
-/// Entfernt alles, was Raku Deck am Audio-Server angelegt hat. Zuerst, was daran hängt.
+/// Entfernt das Raku-Mikrofon samt Stimme. Zuerst, was daran hängt.
 pub fn remove(p: &Pulse) {
+    unload(p, ours);
+}
+
+/// Entfernt alles, was Raku Deck am Audio-Server angelegt hat, auch das Mithören: beim Start
+/// (Reste eines Absturzes) und beim Beenden.
+pub fn remove_all(p: &Pulse) {
+    unload(p, |a| ours(a) || a.split_whitespace().any(|w| w == MONITOR_MARK));
+}
+
+fn unload(p: &Pulse, pick: impl Fn(&str) -> bool) {
     let Ok(all) = p.modules() else { return };
-    let mut mine: Vec<_> = all.into_iter().filter(|(_, _, a)| ours(a)).collect();
+    let mut mine: Vec<_> = all.into_iter().filter(|(_, _, a)| pick(a)).collect();
     // Loopbacks und Remap vor dem Null-Sink, sonst werden sie erst umgehängt.
     mine.sort_by_key(|(_, n, _)| n == "module-null-sink");
     for (i, _, _) in mine {
@@ -126,7 +138,7 @@ impl RakuMic {
     /// Beim Beenden: nichts zurücklassen.
     pub fn shutdown(&self) {
         if let Some(p) = &self.pulse {
-            remove(p);
+            remove_all(p);
         }
         *self.state.lock().unwrap() = State::default();
     }
@@ -183,6 +195,21 @@ mod tests {
         assert_eq!(p.sinks().unwrap().iter().filter(|n| n.name == SINK).count(), 1);
         assert!(p.sinks().unwrap().iter().all(|n| n.name != "raku_leftover"));
         remove(&p);
+    }
+
+    #[test]
+    #[ignore = "braucht PipeWire, legt kurz das Raku-Mikrofon an"]
+    fn monitoring_survives_raku_mic_changes() {
+        let _one = ONE_AT_A_TIME.lock().unwrap();
+        let p = crate::pulse::connect().unwrap();
+        let ears = p.load_module("module-null-sink", &format!("sink_name=raku_test_monitor_ears {MONITOR_MARK}")).unwrap();
+        let mic = RakuMic::new(Some(p.clone()));
+        mic.apply(true, Some(None)).unwrap();
+        mic.apply(false, None).unwrap();
+        assert!(p.modules().unwrap().iter().any(|(i, _, _)| *i == ears), "Mithören wurde mit abgeräumt");
+        // Beim Start nach einem Absturz verschwindet alles.
+        remove_all(&p);
+        assert!(p.modules().unwrap().iter().all(|(i, _, _)| *i != ears));
     }
 
     #[test]

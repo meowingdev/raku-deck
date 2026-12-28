@@ -154,11 +154,10 @@ pub fn start(state: watch::Sender<Arc<str>>, errors: broadcast::Sender<String>) 
             if s.enabled {
                 let end = session(&s, &mut rx, &state, &errors, &mut want, SAVE_TIMEOUT).await;
                 // OBS ist meistens einfach nicht offen, das ist keine Meldung wert.
-                if let Err(e) = &end {
-                    if !matches!(e, tokio_tungstenite::tungstenite::Error::Io(_)) {
+                if let Err(e) = &end
+                    && !matches!(e, tokio_tungstenite::tungstenite::Error::Io(_)) {
                         eprintln!("OBS-Verbindung: {e}");
                     }
-                }
                 publish(&state, &State { enabled: true, problem: problem(&s, &end), ..State::default() });
             }
             // Bis zum nächsten Versuch Tastendrücke beantworten statt sammeln.

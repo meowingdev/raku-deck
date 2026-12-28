@@ -20,7 +20,8 @@ fn unit_file(exe: &Path) -> String {
     format!(
         "[Unit]\nDescription=Raku Deck\nPartOf=graphical-session.target\nAfter=graphical-session.target pipewire-pulse.service\n\n\
          [Service]\nExecStart=\"{}\" {FLAG}\nRestart=on-failure\n\n[Install]\nWantedBy=graphical-session.target\n",
-        exe.display()
+        // systemd: \\ und \" in Anführungszeichen, % leitet Platzhalter ein.
+        exe.display().to_string().replace('\\', "\\\\").replace('"', "\\\"").replace('%', "%%")
     )
 }
 
@@ -58,6 +59,12 @@ mod tests {
         assert!(u.contains("ExecStart=\"/home/x/raku deck/raku-deck\" --autostart\n"), "{u}");
         assert!(u.contains("WantedBy=graphical-session.target"));
         assert!(u.contains("After=graphical-session.target pipewire-pulse.service"));
+    }
+
+    #[test]
+    fn odd_paths_are_escaped_for_systemd() {
+        let u = unit_file(std::path::Path::new("/home/x/100% \"echt\"\\deck"));
+        assert!(u.contains("ExecStart=\"/home/x/100%% \\\"echt\\\"\\\\deck\" --autostart\n"), "{u}");
     }
 
     #[test]

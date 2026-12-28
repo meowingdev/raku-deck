@@ -232,7 +232,12 @@ impl Settings {
 
 fn publish_settings(topic: &Topic, s: &Settings) {
     let mut v = json!(s);
-    v["autostart"] = autostart::enabled().into();
+    // Fragt systemctl: nicht den Async-Worker blockieren. Außerhalb von tokio (eigener Thread) direkt.
+    let on = match tokio::runtime::Handle::try_current() {
+        Ok(_) => tokio::task::block_in_place(autostart::enabled),
+        Err(_) => autostart::enabled(),
+    };
+    v["autostart"] = on.into();
     audio::publish(topic, &v);
 }
 
@@ -625,7 +630,7 @@ async fn run() -> Result<(), String> {
     });
     // Reste eines Absturzes weg, auch wenn das Raku-Mikrofon gerade nicht gewünscht ist.
     if let Some(p) = &app.pulse {
-        tokio::task::block_in_place(|| rakumic::remove(p));
+        tokio::task::block_in_place(|| rakumic::remove_all(p));
     }
     apply_mic_route(&app);
     let checking = app.clone();
@@ -818,6 +823,7 @@ fn check_mic_route(app: &App) {
 fn quit(app: &App) -> ! {
     let _ = app.audio_tx.send(audio::Cmd::Censor(false));
     app.raku_mic.shutdown();
+    shot::stop_all();
     std::thread::sleep(Duration::from_millis(100));
     std::process::exit(0)
 }
@@ -1269,6 +1275,13 @@ fn blocking(app: &Arc<App>, f: impl FnOnce() -> Result<(), String> + Send + 'sta
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn settings_publish_outside_tokio() {
+        // So ruft es der Thread auf, der alte Hintergrundbilder umwandelt.
+        let t = watch::channel::<Arc<str>>("null".into()).0;
+        std::thread::spawn(move || publish_settings(&t, &Settings::default())).join().unwrap();
+    }
+
     #[test]
     fn data_dir_follows_xdg() {
         let home = Path::new("/home/x");

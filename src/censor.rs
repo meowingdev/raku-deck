@@ -1,15 +1,12 @@
 //! Piepser: zensiert Gesagtes rückwirkend.
 //!
-//! Mikrofon -> Verzögerung im Speicher -> Ersatzton -> "Speakers (Steam Streaming
-//! Microphone)". In Discord oder OBS wählt man dessen Mikrofonseite. Weil die Stimme
-//! verzögert läuft, verschwindet beim Drücken auch das bereits Gesagte.
+//! Mikrofon -> Verzögerung im Speicher -> Ersatzton -> Raku-Mikrofon (siehe `rakumic`).
+//! In Discord oder OBS wählt man „Raku-Mikrofon“. Weil die Stimme verzögert läuft,
+//! verschwindet beim Drücken auch das bereits Gesagte.
 //!
-//! Der Steam-Treiber hat zwei Eigenheiten, die alles Weitere bestimmen:
-//! - Er rechnet nicht um. Die Ausgabe muss exklusiv in der Rate der Mikrofonseite laufen.
-//! - Seine Ausgabeuhr läuft gemessen 0,15 % zu langsam. Die Mikrofonseite läuft dann leer
-//!   und bekommt mehrmals pro Sekunde Nullen eingesetzt. Deshalb läuft die Ausgabe nominell
-//!   etwas zu schnell und macht winzige Pausen, sobald genug Vorrat im Treiber liegt. Den
-//!   Vorrat zeigt eine eigene Aufnahme der (virtuellen) Mikrofonseite; sie wird nur gezählt.
+//! Mikrofon und Raku-Mikrofon laufen in PipeWire oft an verschiedenen Uhren. Ein Thread liest
+//! das Mikrofon, der Ausgang holt im eigenen Takt feste Blöcke; der Kern gleicht den
+//! Unterschied unhörbar über die Lesegeschwindigkeit aus.
 
 use crate::audio::publish;
 use serde::{Deserialize, Serialize};

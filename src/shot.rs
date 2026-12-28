@@ -40,7 +40,16 @@ fn shot_name(t: &NaiveDateTime, ext: &str) -> String {
 fn new_file(ext: &str) -> Result<PathBuf, String> {
     let dir = pictures_dir();
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    Ok(dir.join(shot_name(&chrono::Local::now().naive_local(), ext)))
+    Ok(unique(&dir, &shot_name(&chrono::Local::now().naive_local(), ext)))
+}
+
+/// Zwei Aufnahmen in derselben Sekunde: die zweite bekommt „(2)“, nichts wird überschrieben.
+fn unique(dir: &Path, name: &str) -> PathBuf {
+    let (stem, ext) = name.rsplit_once('.').unwrap_or((name, ""));
+    (1..)
+        .map(|n| dir.join(if n == 1 { name.to_string() } else { format!("{stem} ({n}).{ext}") }))
+        .find(|p| !p.exists())
+        .expect("unendlich viele Namen")
 }
 
 fn window_geometry(json: &str) -> Result<String, String> {
@@ -151,10 +160,24 @@ fn stop_recording(target: &Upload) -> Result<Option<String>, String> {
     }))
 }
 
+/// Beim Beenden des Decks: eine laufende Aufnahme sauber abschließen statt weiterlaufen lassen.
+pub fn stop_all() {
+    if let Some((mut child, _, _)) = RECORDING.lock().unwrap().take() {
+        let _ = tools::run("kill", &["-INT", &child.id().to_string()]);
+        let _ = child.wait();
+    }
+}
+
 fn start_recording(gif: bool) -> Result<Option<String>, String> {
     let Some(geo) = region()? else { return Ok(None) };
     let file = new_file("mp4")?;
-    let child = tools::spawn("wf-recorder", &["-g", &geo, "-f", &file.to_string_lossy()])?;
+    let mut child = tools::spawn("wf-recorder", &["-g", &geo, "-f", &file.to_string_lossy()])?;
+    // Scheitert der Start (falscher Bereich, kein Encoder), endet es sofort.
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    if let Ok(Some(status)) = child.try_wait() {
+        let _ = std::fs::remove_file(&file);
+        return Err(format!("Die Bildschirmaufnahme ließ sich nicht starten ({status})"));
+    }
     *RECORDING.lock().unwrap() = Some((child, file, gif));
     Ok(Some("Aufnahme läuft. Nochmal drücken zum Beenden.".into()))
 }
@@ -265,6 +288,19 @@ mod tests {
             assert!(run(t, &Upload::None).unwrap_err().contains("Linux"), "{t}");
         }
         assert!(run("Quatsch", &Upload::None).unwrap_err().contains("Unbekannte"));
+    }
+
+    #[test]
+    fn same_second_does_not_overwrite() {
+        let dir = std::env::temp_dir().join(format!("raku-shots-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let first = unique(&dir, "Bild 1.png");
+        assert_eq!(first, dir.join("Bild 1.png"));
+        std::fs::write(&first, b"x").unwrap();
+        assert_eq!(unique(&dir, "Bild 1.png"), dir.join("Bild 1 (2).png"));
+        std::fs::write(dir.join("Bild 1 (2).png"), b"x").unwrap();
+        assert_eq!(unique(&dir, "Bild 1.png"), dir.join("Bild 1 (3).png"));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
