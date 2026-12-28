@@ -21,7 +21,7 @@ The interface is available in English, German, Turkish, French, Spanish, Polish 
 | Mixer | WASAPI | PipeWire (via pipewire-pulse) |
 | Virtual microphone | Steam Streaming Microphone | built in: **Raku-Mikrofon** |
 | Soundboard into the mic | Soundpad | built in |
-| Screenshots and uploads | ShareX | grim, slurp, wf-recorder, tesseract, hyprpicker, your own upload command |
+| Screenshots and uploads | ShareX | grim, slurp, wf-recorder, tesseract, hyprpicker; uploads to Nextcloud or your own command |
 | Equalizer | Equalizer APO | not yet |
 | Start with the system | registry (Run key) | systemd user service |
 
@@ -103,20 +103,29 @@ hold it, and pastes it when you tap it (text only). Saved clip slots are stored 
 tablet.
 
 Screenshots, screen recordings, GIFs, text recognition and color picking are available as button actions.
-Windows uses ShareX. On Linux, pictures go to `~/Pictures/Screenshots` and to the clipboard. For uploads, set an
-**upload command** (**Settings > OBS and clips**, PC only). It gets the file path as its last argument, and
-whatever it prints ends up in the clipboard as the link. Keep credentials in your script, not in Raku Deck.
+Windows uses ShareX. On Linux, pictures go to `~/Pictures/Screenshots` and to the clipboard, and uploads go to one
+of these (**Settings > OBS and clips**, PC only):
+
+- **Nextcloud:** click **Connect to Nextcloud** and sign in in your browser. Raku Deck never sees your password;
+  it gets an app password that you can revoke in Nextcloud at any time. It is kept in your keyring (GNOME Keyring,
+  KWallet) or, without one, in `deck.json`. Files go to the folder you pick (default `Raku Deck`), the share link
+  to the clipboard.
+- **Upload command:** a program or script of your own. It gets the file path as its last argument, and whatever
+  it prints ends up in the clipboard as the link. Keep credentials in your script, not in Raku Deck.
+
 **Settings > Deck > Ready-made folders** creates folders for both.
 
 ### OBS and clips
 
 Raku Deck connects to OBS through the built-in obs-websocket (v5). It reads the port and password from the OBS
-settings, so there is nothing to set up besides **Tools > WebSocket Server Settings > Enable** in OBS.
+settings, so there is nothing to set up besides **Tools > WebSocket Server Settings > Enable** in OBS. On Linux
+the OBS page says why it isn't connected (OBS closed, WebSocket off, password rejected), and on the PC
+**Turn on the OBS WebSocket for me** switches it on (with a generated password) while OBS is closed.
 
 **Save OBS clip** keeps the last 15 s, 30 s, 1 min or 3 min as an MP4 in the OBS recording folder
 (`Clip YYYY-MM-DD HH-MM-SS (30 s).mp4`). As soon as the deck has a clip button, it sets the OBS replay buffer to
 3 minutes and starts it. The clip is trimmed without re-encoding and then uploaded (ShareX on Windows, your upload
-command on Linux). You can turn the upload off in **Settings > OBS and clips**.
+command or Nextcloud on Linux). You can turn the upload off in **Settings > OBS and clips**.
 
 **Toggle OBS Virtual Camera** turns the OBS virtual camera on and off; the button lights up while it runs.
 
@@ -142,8 +151,8 @@ Linux, copy this folder along. On Linux the build script stops if the key is mis
 |---|---|---|
 | Folder | `%APPDATA%\raku-deck` | `~/.local/share/raku-deck` |
 
-- `deck.json`: buttons, port, secret key (and on Linux the upload command). To change the key, edit the file
-  while Raku Deck is closed.
+- `deck.json`: buttons, port, secret key (on Linux also the upload command and the Nextcloud account). To change
+  the key, edit the file while Raku Deck is closed. On Linux only you can read it.
 - `sounds`: files for the soundboard
 - `images`: button images. Unused ones are deleted at startup.
 - `clips.json`: clip slots
@@ -154,8 +163,8 @@ A `deck.json` from Windows can be copied to Linux. Device choices are reset to t
 ## Security
 
 Anyone with the key can trigger and hide the saved buttons, choose devices and change settings. Creating new
-buttons, starting arbitrary programs, sending key combos and changing the upload command only work from the PC
-itself. The connection is unencrypted HTTP, so only use it on your own network.
+buttons, starting arbitrary programs, sending key combos, changing the upload command or Nextcloud and editing
+the OBS settings only work from the PC itself. The connection is unencrypted HTTP, so only use it on your own network.
 
 ## Development
 
