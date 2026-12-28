@@ -9,8 +9,6 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use sysinfo::{CpuRefreshKind, Disks, MemoryRefreshKind, Networks, ProcessRefreshKind, ProcessesToUpdate, System};
 use tokio::sync::watch;
-use windows::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
-use windows::core::{PCSTR, s, w};
 
 const EVERY: Duration = Duration::from_secs(1);
 /// Das Gerät meldet sich alle 2 Sekunden, solange der Monitor offen ist.
@@ -197,30 +195,7 @@ struct Nvml {
 
 impl Nvml {
     fn open() -> Option<Self> {
-        unsafe {
-            let lib = LoadLibraryExW(w!("nvml.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32).ok()?;
-            let get = |name: PCSTR| GetProcAddress(lib, name);
-            let init: unsafe extern "C" fn() -> i32 = std::mem::transmute(get(s!("nvmlInit_v2"))?);
-            let first: unsafe extern "C" fn(u32, *mut *mut c_void) -> i32 =
-                std::mem::transmute(get(s!("nvmlDeviceGetHandleByIndex_v2"))?);
-            let named: unsafe extern "C" fn(*mut c_void, *mut c_char, u32) -> i32 =
-                std::mem::transmute(get(s!("nvmlDeviceGetName"))?);
-            let mut device = std::ptr::null_mut();
-            if init() != 0 || first(0, &mut device) != 0 {
-                return None;
-            }
-            let mut text = [0u8; 96];
-            let _ = named(device, text.as_mut_ptr().cast(), text.len() as u32);
-            let end = text.iter().position(|b| *b == 0).unwrap_or(0);
-            Some(Nvml {
-                device,
-                name: String::from_utf8_lossy(&text[..end]).into_owned(),
-                load: std::mem::transmute(get(s!("nvmlDeviceGetUtilizationRates"))?),
-                temp: std::mem::transmute(get(s!("nvmlDeviceGetTemperature"))?),
-                power: std::mem::transmute(get(s!("nvmlDeviceGetPowerUsage"))?),
-                memory: std::mem::transmute(get(s!("nvmlDeviceGetMemoryInfo"))?),
-            })
-        }
+        None
     }
 
     fn read(&self) -> Option<Gpu> {

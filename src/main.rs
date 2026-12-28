@@ -8,14 +8,12 @@ mod censor;
 mod clip;
 mod clipboard;
 mod discovery;
-mod eq;
-mod eqeditor;
 mod images;
 mod monitor;
 mod obs;
 mod pairing;
-mod soundpad;
 mod sysmon;
+mod tools;
 mod video;
 
 use actions::{Action, SoundCmd};
@@ -111,7 +109,7 @@ struct Config {
     port: u16,
     #[serde(default)]
     sound_device: Option<String>,
-    /// Sounds über Soundpad ins Mikrofon spielen
+    /// Sounds auch ins Raku-Mikrofon spielen
     #[serde(default = "yes")]
     sound_mic: bool,
     /// Dabei selbst mithören
@@ -119,6 +117,10 @@ struct Config {
     sound_monitor: bool,
     #[serde(default)]
     settings: Settings,
+    /// Lädt Aufnahmen und Clips hoch: Programm samt Argumenten, die Datei kommt als letztes Argument.
+    /// Nur am PC änderbar, siehe ClientMsg::pc_only.
+    #[serde(default)]
+    upload_command: String,
     /// Welche mitgelieferten Tasten dieses Deck schon bekommen hat, siehe upgrade_deck()
     #[serde(default)]
     revision: u32,
@@ -151,9 +153,7 @@ struct Settings {
     background_blur: u32,
     /// Spalten im Deck, 0 = so viele wie passen
     columns: u32,
-    /// Offenen Configuration Editor von Equalizer APO nach jeder Änderung neu starten
-    eq_editor_restart: bool,
-    /// Clips danach über ShareX hochladen
+    /// Clips danach mit dem Upload-Befehl hochladen
     clip_upload: bool,
 }
 
@@ -175,7 +175,6 @@ impl Default for Settings {
             background_dim: 50,
             background_blur: 0,
             columns: 5,
-            eq_editor_restart: true,
             clip_upload: true,
         }
     }
@@ -240,11 +239,9 @@ struct App {
     mixer: Topic,
     meters: Topic,
     icons: Topic,
-    eq: Topic,
     obs: Topic,
     deck: Topic,
     sounds: Topic,
-    soundpad: Topic,
     devices: Topic,
     settings: Topic,
     censor: Topic,
@@ -256,8 +253,6 @@ struct App {
     system_tx: sysmon::Handle,
     errors: broadcast::Sender<String>,
     audio_tx: mpsc::Sender<audio::Cmd>,
-    eq_tx: mpsc::Sender<eq::Cmd>,
-    eq_editor_restart: Arc<AtomicBool>,
     /// Ein Clip wird gerade gespeichert
     clipping: AtomicBool,
     pairing: pairing::Pairing,
@@ -267,7 +262,6 @@ struct App {
     local_url: String,
     obs_tx: tmpsc::UnboundedSender<obs::Cmd>,
     sound_tx: mpsc::Sender<SoundCmd>,
-    soundpad_tx: soundpad::Handle,
     selection: Arc<Mutex<audio::Selection>>,
     censor_tx: censor::Handle,
     monitor_tx: monitor::Handle,
@@ -419,10 +413,20 @@ fn upgrade_deck(c: &mut Config) -> bool {
 }
 
 fn data_dir() -> PathBuf {
-    if let Some(d) = std::env::var_os("RAKU_DATA") {
-        return d.into();
+    let var = |k| std::env::var_os(k).map(PathBuf::from);
+    data_dir_from(var("RAKU_DATA"), var("XDG_DATA_HOME"), &home())
+}
+
+/// RAKU_DATA gilt wie angegeben; XDG_DATA_HOME nur als absoluter Pfad, so will es die Spezifikation.
+fn data_dir_from(raku: Option<PathBuf>, xdg: Option<PathBuf>, home: &Path) -> PathBuf {
+    if let Some(d) = raku {
+        return d;
     }
-    PathBuf::from(std::env::var_os("APPDATA").expect("APPDATA fehlt")).join("raku-deck")
+    xdg.filter(|p| p.is_absolute()).unwrap_or_else(|| home.join(".local/share")).join("raku-deck")
+}
+
+fn home() -> PathBuf {
+    std::env::var_os("HOME").map(PathBuf::from).expect("HOME fehlt")
 }
 
 fn load_config(dir: &Path) -> Result<Config, String> {
@@ -440,7 +444,7 @@ fn load_config(dir: &Path) -> Result<Config, String> {
             let mut raw = [0u8; 16];
             getrandom::fill(&mut raw).map_err(|e| e.to_string())?;
             let token = raw.iter().map(|b| format!("{b:02x}")).collect();
-            let c = Config { token, port: 7270, sound_device: None, sound_mic: true, sound_monitor: true, settings: Settings::default(), revision: REVISION, buttons: default_buttons() };
+            let c = Config { token, port: 7270, sound_device: None, sound_mic: true, sound_monitor: true, settings: Settings::default(), upload_command: String::new(), revision: REVISION, buttons: default_buttons() };
             save_config(dir, &c)?;
             Ok(c)
         }
@@ -490,13 +494,10 @@ async fn run() -> Result<(), String> {
     let images_dir = dir.join("images");
 
     let topic = || watch::channel::<Arc<str>>("null".into()).0;
-    let (mixer, meters, icons, eq_state, obs_state, deck, sounds) =
-        (topic(), topic(), topic(), topic(), topic(), topic(), topic());
+    let (mixer, meters, icons, obs_state, deck, sounds) = (topic(), topic(), topic(), topic(), topic(), topic());
     let errors = broadcast::channel(16).0;
     audio::publish(&deck, &config.buttons);
     let sound_tx = actions::start_sounds(sounds_dir.clone(), config.sound_device.clone(), errors.clone());
-    let soundpad = topic();
-    let options = soundpad::Options { mic: config.sound_mic, monitor: config.sound_monitor };
     let (devices, settings, censor) = (topic(), topic(), topic());
     publish_settings(&settings, &config.settings);
     let selection = Arc::new(Mutex::new(config.settings.selection()));
@@ -507,7 +508,6 @@ async fn run() -> Result<(), String> {
     let clips = topic();
     audio::publish(&clips, &kept.keys().collect::<Vec<_>>());
     let censor_tx = censor::start(config.settings.censor(), censor.clone(), errors.clone());
-    let eq_editor_restart = Arc::new(AtomicBool::new(config.settings.eq_editor_restart));
     let app = Arc::new(App {
         monitor_tx: monitor::start(config.settings.monitor(), censor_tx.clone(), monitor.clone()),
         monitor,
@@ -516,8 +516,6 @@ async fn run() -> Result<(), String> {
         clips,
         kept: Mutex::new(kept),
         audio_tx: audio::start(selection.clone(), mixer.clone(), meters.clone(), icons.clone(), devices.clone()),
-        eq_tx: eq::start(eq::default_dir(), dir.join("eq-backup"), eq_editor_restart.clone(), eq_state.clone(), errors.clone()),
-        eq_editor_restart,
         clipping: AtomicBool::new(false),
         pairing: pairing::Pairing::new(topic()),
         local_clients: AtomicUsize::new(0),
@@ -527,9 +525,7 @@ async fn run() -> Result<(), String> {
             let _ = tx.send(obs::Cmd::WantReplay(wants_replay(&config.buttons)));
             tx
         },
-        soundpad_tx: soundpad::start(sounds_dir.clone(), options, soundpad.clone(), sound_tx.clone(), errors.clone()),
         sound_tx,
-        soundpad,
         censor_tx,
         holds: Mutex::default(),
         selection,
@@ -537,7 +533,6 @@ async fn run() -> Result<(), String> {
         settings,
         censor,
         config: Mutex::new(config),
-        eq: eq_state,
         obs: obs_state,
         sounds: sounds.clone(),
         dir,
@@ -591,12 +586,7 @@ async fn run() -> Result<(), String> {
 
     let local = format!("http://127.0.0.1:{port}/#{token}");
     println!("Raku Deck läuft.\n\n  Am PC:  {local}\n  Tablet: auf der PC-Seite \"Verbinden\" antippen und den QR-Code scannen.\n");
-    if std::env::args().any(|a| a == autostart::FLAG) {
-        // Kein leeres Konsolenfenster nach dem Anmelden; beenden geht in den Einstellungen.
-        unsafe {
-            let _ = windows::Win32::System::Console::FreeConsole();
-        }
-    } else if open_browser && std::env::var_os("RAKU_NO_BROWSER").is_none() {
+    if !std::env::args().any(|a| a == autostart::FLAG) && open_browser && std::env::var_os("RAKU_NO_BROWSER").is_none() {
         let _ = actions::open(&local, "");
     }
     axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>())
@@ -722,8 +712,6 @@ fn apply_holds(app: &App) {
 /// übersprungen statt aufgestaut, das Tablet hinkt also nie hinterher.
 async fn writer(mut tx: Out, app: Arc<App>, mut replies: tmpsc::UnboundedReceiver<Value>, local: bool) {
     let mut errors = app.errors.subscribe();
-    let mut soundpad = app.soundpad.subscribe();
-    soundpad.mark_changed();
     let mut pair = app.pairing.subscribe();
     pair.mark_changed();
     let topics = [&app.devices, &app.settings, &app.censor, &app.monitor, &app.system, &app.clips];
@@ -732,8 +720,8 @@ async fn writer(mut tx: Out, app: Arc<App>, mut replies: tmpsc::UnboundedReceive
         r.mark_changed();
         r
     });
-    let [mut deck, mut mixer, mut icons, mut eq, mut obs, mut sounds, mut meters] =
-        [&app.deck, &app.mixer, &app.icons, &app.eq, &app.obs, &app.sounds, &app.meters].map(|t| {
+    let [mut deck, mut mixer, mut icons, mut obs, mut sounds, mut meters] =
+        [&app.deck, &app.mixer, &app.icons, &app.obs, &app.sounds, &app.meters].map(|t| {
             let mut r = t.subscribe();
             r.mark_changed();
             r
@@ -749,9 +737,7 @@ async fn writer(mut tx: Out, app: Arc<App>, mut replies: tmpsc::UnboundedReceive
             Ok(_) = clips.changed() => ("clips", clips.borrow_and_update().clone()),
             Ok(_) = icons.changed() => ("icons", icons.borrow_and_update().clone()),
             Ok(_) = obs.changed() => ("obs", obs.borrow_and_update().clone()),
-            Ok(_) = eq.changed() => ("eq", eq.borrow_and_update().clone()),
             Ok(_) = sounds.changed() => ("sounds", sounds.borrow_and_update().clone()),
-            Ok(_) = soundpad.changed() => ("soundpad", soundpad.borrow_and_update().clone()),
             Ok(_) = censor.changed() => ("censor", censor.borrow_and_update().clone()),
             Ok(_) = system.changed() => ("system", system.borrow_and_update().clone()),
             Ok(_) = monitor.changed() => ("monitor", monitor.borrow_and_update().clone()),
@@ -788,7 +774,7 @@ fn qr(text: &str) -> Option<String> {
 fn hello(app: &App, local: bool) -> Value {
     let version: Value = serde_json::from_str(APK_VERSION).unwrap_or_default();
     if !local {
-        return json!({ "local": false, "app": version });
+        return json!({ "local": false, "app": version, "platform": "linux", "eq": false });
     }
     let c = app.config.lock().unwrap().clone();
     let links: Vec<Value> = lan_ips()
@@ -802,6 +788,9 @@ fn hello(app: &App, local: bool) -> Value {
     json!({
         "local": true,
         "app": version,
+        "platform": "linux",
+        "eq": false,
+        "uploadCommand": c.upload_command,
         "links": links,
         "soundDevice": c.sound_device,
         "soundDevices": actions::sound_devices(),
@@ -815,7 +804,8 @@ fn handle(app: &Arc<App>, msg: ClientMsg, local: bool, me: u64, reply: &tmpsc::U
     match msg {
         ClientMsg::Vol { id, v } => drop(app.audio_tx.send(audio::Cmd::Volume(id, v))),
         ClientMsg::Mute { id, m } => drop(app.audio_tx.send(audio::Cmd::Mute(id, m))),
-        ClientMsg::EqPreamp { db } => drop(app.eq_tx.send(eq::Cmd::Preamp(db))),
+        // Den Equalizer gibt es unter Linux noch nicht.
+        ClientMsg::EqPreamp { .. } => {}
         ClientMsg::Press { id } => {
             let action = app.config.lock().unwrap().buttons.iter().find(|b| b.id == id).map(|b| b.action.clone());
             match action.ok_or("Diese Taste gibt es nicht mehr")? {
@@ -866,7 +856,6 @@ fn handle(app: &Arc<App>, msg: ClientMsg, local: bool, me: u64, reply: &tmpsc::U
             *app.selection.lock().unwrap() = d.selection();
             app.censor_tx.options(d.censor());
             app.monitor_tx.options(d.monitor());
-            app.eq_editor_restart.store(d.eq_editor_restart, Ordering::Relaxed);
             publish_settings(&app.settings, &d);
         }
         ClientMsg::WatchSystem => app.system_tx.watch(),
@@ -928,7 +917,6 @@ fn handle(app: &Arc<App>, msg: ClientMsg, local: bool, me: u64, reply: &tmpsc::U
             let new = Config { sound_mic: mic, sound_monitor: monitor, ..c.clone() };
             save_config(&app.dir, &new)?;
             *c = new;
-            app.soundpad_tx.options(soundpad::Options { mic, monitor });
         }
         ClientMsg::OpenSounds => actions::open(&app.dir.join("sounds").to_string_lossy(), "")?,
         ClientMsg::PairAnswer { id, allow } => drop(app.pairing.answer(id, allow)),
@@ -980,14 +968,11 @@ fn perform(app: &Arc<App>, action: Action) {
         Action::ObsVirtualcam => drop(app.obs_tx.send(obs::Cmd::VirtualCam)),
         Action::ObsMute { input } => drop(app.obs_tx.send(obs::Cmd::Mute(input))),
         Action::ObsClip { seconds } => drop(tokio::spawn(make_clip(app.clone(), seconds))),
-        Action::EqSolo { preset } => drop(app.eq_tx.send(eq::Cmd::Solo(preset))),
-        Action::EqToggle { preset, on } => {
-            let on = on.unwrap_or_else(|| !eq_active(app, &preset));
-            drop(app.eq_tx.send(eq::Cmd::Set { name: preset, on }))
+        Action::EqSolo { .. } | Action::EqToggle { .. } => {
+            let _ = app.errors.send("Equalizer gibt es unter Linux noch nicht".into());
         }
-        Action::Sound { file } if app.config.lock().unwrap().sound_mic => app.soundpad_tx.play_file(file),
         Action::Sound { file } => drop(app.sound_tx.send(SoundCmd::Play(file))),
-        Action::SoundpadSound { url } => app.soundpad_tx.play_url(url),
+        Action::SoundpadSound { .. } => drop(app.errors.send("Soundpad gibt es unter Linux nicht".into())),
         Action::Monitor => app.monitor_tx.set(None),
         Action::Folder => {}
         // Braucht die Kennung der Taste, siehe ClientMsg::Press.
@@ -998,10 +983,7 @@ fn perform(app: &Arc<App>, action: Action) {
             app.holds.lock().unwrap().press(0, Instant::now(), TAP);
             apply_holds(app);
         }
-        Action::SoundStop => {
-            app.soundpad_tx.stop();
-            let _ = app.sound_tx.send(SoundCmd::Stop);
-        }
+        Action::SoundStop => drop(app.sound_tx.send(SoundCmd::Stop)),
         // Diese drei können blockieren und dürfen die Verbindung nicht aufhalten.
         Action::Hotkey { keys } => blocking(app, move || actions::hotkey(&keys)),
         Action::Media { key } => blocking(app, move || actions::media(&key)),
@@ -1065,14 +1047,18 @@ fn blocking(app: &Arc<App>, f: impl FnOnce() -> Result<(), String> + Send + 'sta
     });
 }
 
-fn eq_active(app: &App, preset: &str) -> bool {
-    let state: Value = serde_json::from_str(&app.eq.borrow()).unwrap_or_default();
-    let presets = state["presets"].as_array();
-    presets.into_iter().flatten().any(|p| p["name"] == preset && p["on"] == true)
-}
-
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn data_dir_follows_xdg() {
+        let home = Path::new("/home/x");
+        let p = |s: &str| Some(PathBuf::from(s));
+        assert_eq!(data_dir_from(p("/tmp/raku"), p("/data"), home), PathBuf::from("/tmp/raku"));
+        assert_eq!(data_dir_from(None, p("/data"), home), PathBuf::from("/data/raku-deck"));
+        assert_eq!(data_dir_from(None, p("relativ"), home), PathBuf::from("/home/x/.local/share/raku-deck"));
+        assert_eq!(data_dir_from(None, None, home), PathBuf::from("/home/x/.local/share/raku-deck"));
+    }
+
     use super::*;
 
     fn pc_only(json: &str) -> bool {

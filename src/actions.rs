@@ -1,4 +1,4 @@
-//! Was eine Taste tun kann, plus die Windows-Seite davon: Tasten, Programme, Sounds.
+//! Was eine Taste tun kann, plus die Linux-Seite davon: Tasten, Programme, Sounds.
 
 use rodio::cpal::traits::{DeviceTrait, HostTrait};
 use crate::censor::Tone;
@@ -9,10 +9,6 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 use tokio::sync::broadcast;
-use windows::Win32::UI::Input::KeyboardAndMouse::*;
-use windows::Win32::UI::Shell::ShellExecuteW;
-use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-use windows::core::{HSTRING, PCWSTR, w};
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -59,108 +55,21 @@ impl Action {
     }
 }
 
-fn virtual_key(name: &str) -> Option<u16> {
-    let n = name.trim().to_lowercase();
-    if let [c @ (b'a'..=b'z' | b'0'..=b'9')] = n.as_bytes() {
-        return Some(c.to_ascii_uppercase() as u16);
-    }
-    if let Some(f) = n.strip_prefix('f').and_then(|d| d.parse::<u16>().ok()) {
-        return (1..=24).contains(&f).then(|| 0x6F + f);
-    }
-    if let Some(d) = n.strip_prefix("num").and_then(|d| d.parse::<u16>().ok()) {
-        return (d <= 9).then(|| 0x60 + d);
-    }
-    let vk = match n.as_str() {
-        "ctrl" | "strg" => VK_CONTROL,
-        "shift" | "umschalt" => VK_SHIFT,
-        "alt" => VK_MENU,
-        "altgr" => VK_RMENU,
-        "win" => VK_LWIN,
-        "enter" => VK_RETURN,
-        "space" | "leertaste" => VK_SPACE,
-        "tab" => VK_TAB,
-        "esc" | "escape" => VK_ESCAPE,
-        "backspace" => VK_BACK,
-        "delete" | "entf" => VK_DELETE,
-        "insert" | "einfg" => VK_INSERT,
-        "home" | "pos1" => VK_HOME,
-        "end" | "ende" => VK_END,
-        "pageup" | "bildauf" => VK_PRIOR,
-        "pagedown" | "bildab" => VK_NEXT,
-        "up" | "hoch" => VK_UP,
-        "down" | "runter" => VK_DOWN,
-        "left" | "links" => VK_LEFT,
-        "right" | "rechts" => VK_RIGHT,
-        "print" | "druck" => VK_SNAPSHOT,
-        "pause" => VK_PAUSE,
-        "plus" => VK_OEM_PLUS,
-        "minus" => VK_OEM_MINUS,
-        "comma" | "komma" => VK_OEM_COMMA,
-        "period" | "punkt" => VK_OEM_PERIOD,
-        _ => return None,
-    };
-    Some(vk.0)
-}
-
-pub fn parse_hotkey(keys: &str) -> Result<Vec<u16>, String> {
-    keys.split('+')
-        .map(|k| virtual_key(k).ok_or_else(|| format!("Unbekannte Taste: \"{}\"", k.trim())))
-        .collect()
+pub fn parse_hotkey(keys: &str) -> Result<Vec<String>, String> {
+    let _ = keys;
+    Err("Noch nicht portiert".into())
 }
 
 pub fn hotkey(keys: &str) -> Result<(), String> {
-    send_keys(&parse_hotkey(keys)?)
+    parse_hotkey(keys).map(drop)
 }
 
-pub fn media(key: &str) -> Result<(), String> {
-    let vk = match key {
-        "play" => VK_MEDIA_PLAY_PAUSE,
-        "next" => VK_MEDIA_NEXT_TRACK,
-        "prev" => VK_MEDIA_PREV_TRACK,
-        "stop" => VK_MEDIA_STOP,
-        _ => return Err(format!("Unbekannte Medientaste: {key}")),
-    };
-    send_keys(&[vk.0])
+pub fn media(_key: &str) -> Result<(), String> {
+    Err("Noch nicht portiert".into())
 }
 
-fn key_input(vk: u16, up: bool) -> INPUT {
-    // Spiele lesen oft nur Scancodes, deshalb werden beide mitgeschickt.
-    let scan = unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC_EX) };
-    let mut flags = KEYBD_EVENT_FLAGS(0);
-    if scan & 0xE000 != 0 || (0xA6..=0xB7).contains(&vk) {
-        flags |= KEYEVENTF_EXTENDEDKEY;
-    }
-    if up {
-        flags |= KEYEVENTF_KEYUP;
-    }
-    INPUT {
-        r#type: INPUT_KEYBOARD,
-        Anonymous: INPUT_0 {
-            ki: KEYBDINPUT { wVk: VIRTUAL_KEY(vk), wScan: scan as u8 as u16, dwFlags: flags, time: 0, dwExtraInfo: 0 },
-        },
-    }
-}
-
-fn send_keys(vks: &[u16]) -> Result<(), String> {
-    let send = |inputs: &[INPUT]| unsafe { SendInput(inputs, size_of::<INPUT>() as i32) as usize == inputs.len() };
-    let down: Vec<_> = vks.iter().map(|&k| key_input(k, false)).collect();
-    let up: Vec<_> = vks.iter().rev().map(|&k| key_input(k, true)).collect();
-    let pressed = send(&down);
-    // Kurz halten: Spiele fragen Tasten nur einmal pro Bild ab.
-    std::thread::sleep(Duration::from_millis(30));
-    let released = send(&up);
-    if pressed && released { Ok(()) } else { Err("Windows hat die Tasteneingabe blockiert".into()) }
-}
-
-pub fn open(target: &str, args: &str) -> Result<(), String> {
-    // Programme erwarten oft ihren eigenen Ordner als Arbeitsverzeichnis.
-    let dir = Path::new(target).parent().filter(|p| p.is_dir()).map(HSTRING::from);
-    let dir_ptr = dir.as_ref().map_or(PCWSTR::null(), |d| PCWSTR(d.as_ptr()));
-    let code = unsafe {
-        ShellExecuteW(None, w!("open"), &HSTRING::from(target), &HSTRING::from(args), dir_ptr, SW_SHOWNORMAL)
-    };
-    // Laut Windows-Doku bedeutet alles über 32 Erfolg.
-    if code.0 as usize > 32 { Ok(()) } else { Err(format!("Konnte \"{target}\" nicht öffnen")) }
+pub fn open(_target: &str, _args: &str) -> Result<(), String> {
+    Err("Noch nicht portiert".into())
 }
 
 pub enum SoundCmd {
@@ -336,21 +245,6 @@ fn play(
         players.push(player);
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn hotkeys() {
-        assert_eq!(parse_hotkey("Strg + Shift+m").unwrap(), [0x11, 0x10, 0x4D]);
-        assert_eq!(parse_hotkey("F13").unwrap(), [0x7C]);
-        assert_eq!(parse_hotkey("num5").unwrap(), [0x65]);
-        assert!(parse_hotkey("ctrl+quatsch").is_err());
-        assert!(parse_hotkey("f25").is_err());
-        assert!(parse_hotkey("").is_err());
-    }
 }
 
 #[cfg(test)]
