@@ -55,21 +55,189 @@ impl Action {
     }
 }
 
-pub fn parse_hotkey(keys: &str) -> Result<Vec<String>, String> {
-    let _ = keys;
-    Err("Noch nicht portiert".into())
+/// Eine Taste für wtype: Modifier werden gehalten, alles andere gedrückt und losgelassen.
+#[derive(Debug, PartialEq)]
+pub enum Key {
+    Mod(&'static str),
+    Sym(String),
+}
+
+fn key(name: &str) -> Option<Key> {
+    let n = name.trim().to_lowercase();
+    if let [c @ (b'a'..=b'z' | b'0'..=b'9')] = n.as_bytes() {
+        return Some(Key::Sym((*c as char).to_string()));
+    }
+    if let Some(f) = n.strip_prefix('f').and_then(|d| d.parse::<u16>().ok()) {
+        return (1..=24).contains(&f).then(|| Key::Sym(format!("F{f}")));
+    }
+    if let Some(d) = n.strip_prefix("num").and_then(|d| d.parse::<u16>().ok()) {
+        return (d <= 9).then(|| Key::Sym(format!("KP_{d}")));
+    }
+    let m = |m| Some(Key::Mod(m));
+    let sym = match n.as_str() {
+        "ctrl" | "strg" => return m("ctrl"),
+        "shift" | "umschalt" => return m("shift"),
+        "alt" => return m("alt"),
+        "altgr" => return m("altgr"),
+        "win" => return m("logo"),
+        "enter" => "Return",
+        "space" | "leertaste" => "space",
+        "tab" => "Tab",
+        "esc" | "escape" => "Escape",
+        "backspace" => "BackSpace",
+        "delete" | "entf" => "Delete",
+        "insert" | "einfg" => "Insert",
+        "home" | "pos1" => "Home",
+        "end" | "ende" => "End",
+        "pageup" | "bildauf" => "Prior",
+        "pagedown" | "bildab" => "Next",
+        "up" | "hoch" => "Up",
+        "down" | "runter" => "Down",
+        "left" | "links" => "Left",
+        "right" | "rechts" => "Right",
+        "print" | "druck" => "Print",
+        "pause" => "Pause",
+        "plus" => "plus",
+        "minus" => "minus",
+        "comma" | "komma" => "comma",
+        "period" | "punkt" => "period",
+        _ => return None,
+    };
+    Some(Key::Sym(sym.into()))
+}
+
+pub fn parse_hotkey(keys: &str) -> Result<Vec<Key>, String> {
+    keys.split('+').map(|k| key(k).ok_or_else(|| format!("Unbekannte Taste: \"{}\"", k.trim()))).collect()
+}
+
+/// Modifier halten, Tasten drücken, kurz warten (Spiele fragen nur einmal pro Bild ab),
+/// alles in umgekehrter Reihenfolge loslassen.
+fn wtype_args(keys: &[Key]) -> Vec<String> {
+    let mut down = vec![];
+    let mut up = vec![];
+    for k in keys {
+        match k {
+            Key::Mod(m) => {
+                down.extend(["-M".to_string(), m.to_string()]);
+                up.push(["-m".to_string(), m.to_string()]);
+            }
+            Key::Sym(s) => {
+                down.extend(["-P".to_string(), s.clone()]);
+                up.push(["-p".to_string(), s.clone()]);
+            }
+        }
+    }
+    down.extend(["-s".into(), "30".into()]);
+    down.extend(up.into_iter().rev().flatten());
+    down
 }
 
 pub fn hotkey(keys: &str) -> Result<(), String> {
-    parse_hotkey(keys).map(drop)
+    let args = wtype_args(&parse_hotkey(keys)?);
+    crate::tools::run("wtype", &args.iter().map(String::as_str).collect::<Vec<_>>()).map(drop)
 }
 
-pub fn media(_key: &str) -> Result<(), String> {
-    Err("Noch nicht portiert".into())
+fn playerctl_arg(key: &str) -> Result<&'static str, String> {
+    Ok(match key {
+        "play" => "play-pause",
+        "next" => "next",
+        "prev" => "previous",
+        "stop" => "stop",
+        _ => return Err(format!("Unbekannte Medientaste: {key}")),
+    })
 }
 
-pub fn open(_target: &str, _args: &str) -> Result<(), String> {
-    Err("Noch nicht portiert".into())
+pub fn media(key: &str) -> Result<(), String> {
+    match crate::tools::run("playerctl", &[playerctl_arg(key)?]) {
+        Err(e) if e.contains("No players found") => Err("Kein Player läuft".into()),
+        r => r.map(drop),
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum OpenKind {
+    /// Link, Datei oder Ordner: mit dem Standardprogramm
+    Xdg,
+    /// Programm, als Pfad oder im PATH
+    Run,
+    /// Anwendung aus dem Startmenü
+    Desktop,
+}
+
+fn open_kind(target: &str) -> OpenKind {
+    let path = Path::new(target);
+    if target.ends_with(".desktop") {
+        OpenKind::Desktop
+    } else if target.contains("://") || (path.exists() && !is_executable(path)) {
+        OpenKind::Xdg
+    } else {
+        OpenKind::Run
+    }
+}
+
+fn is_executable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    path.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+/// Teilt Argumente wie eine Shell (Anführungszeichen, Backslash), führt aber nie eine aus.
+fn split_args(args: &str) -> Result<Vec<String>, String> {
+    let (mut out, mut cur, mut quote, mut any) = (vec![], String::new(), None, false);
+    let mut chars = args.chars();
+    while let Some(c) = chars.next() {
+        match (quote, c) {
+            (None, '"' | '\'') => (quote, any) = (Some(c), true),
+            (Some(q), c) if c == q => quote = None,
+            (Some('\''), c) => cur.push(c),
+            (_, '\\') => cur.push(chars.next().ok_or("Argumente enden mit \\")?),
+            (None, c) if c.is_whitespace() => {
+                if any || !cur.is_empty() {
+                    out.push(std::mem::take(&mut cur));
+                }
+                any = false;
+            }
+            (_, c) => cur.push(c),
+        }
+    }
+    if quote.is_some() {
+        return Err("Anführungszeichen in den Argumenten nicht geschlossen".into());
+    }
+    if any || !cur.is_empty() {
+        out.push(cur);
+    }
+    Ok(out)
+}
+
+/// Sucht eine .desktop-Datei so, wie das Startmenü es tut.
+fn find_desktop(name: &str) -> Option<PathBuf> {
+    if Path::new(name).is_absolute() {
+        return Some(PathBuf::from(name));
+    }
+    let home = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")));
+    let dirs = std::env::var("XDG_DATA_DIRS").unwrap_or_else(|_| "/usr/local/share:/usr/share".into());
+    home.into_iter()
+        .chain(dirs.split(':').map(PathBuf::from))
+        .map(|d| d.join("applications").join(name))
+        .find(|p| p.is_file())
+}
+
+pub fn open(target: &str, args: &str) -> Result<(), String> {
+    use crate::tools::{spawn_detached, spawn_detached_in};
+    match open_kind(target) {
+        OpenKind::Xdg => spawn_detached("xdg-open", &[target]),
+        OpenKind::Desktop => {
+            let file = find_desktop(target).ok_or_else(|| format!("Anwendung \"{target}\" nicht gefunden"))?;
+            spawn_detached("gio", &["launch", &file.to_string_lossy()])
+        }
+        OpenKind::Run => {
+            let args = split_args(args)?;
+            // Programme erwarten oft ihren eigenen Ordner als Arbeitsverzeichnis.
+            let dir = Path::new(target).parent().filter(|p| p.is_absolute() && p.is_dir());
+            spawn_detached_in(target, &args.iter().map(String::as_str).collect::<Vec<_>>(), dir)
+        }
+    }
 }
 
 pub enum SoundCmd {
@@ -245,6 +413,52 @@ fn play(
         players.push(player);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hotkeys() {
+        let args = |k: &str| wtype_args(&parse_hotkey(k).unwrap());
+        assert_eq!(
+            args("Strg + Shift+m"),
+            ["-M", "ctrl", "-M", "shift", "-P", "m", "-s", "30", "-p", "m", "-m", "shift", "-m", "ctrl"]
+        );
+        assert_eq!(args("F13"), ["-P", "F13", "-s", "30", "-p", "F13"]);
+        assert_eq!(args("num5"), ["-P", "KP_5", "-s", "30", "-p", "KP_5"]);
+        assert_eq!(args("win+enter")[..4], ["-M", "logo", "-P", "Return"]);
+        assert_eq!(args("pos1"), ["-P", "Home", "-s", "30", "-p", "Home"]);
+        assert!(parse_hotkey("ctrl+quatsch").is_err());
+        assert!(parse_hotkey("f25").is_err());
+        assert!(parse_hotkey("").is_err());
+    }
+
+    #[test]
+    fn media_keys() {
+        assert_eq!(playerctl_arg("play").unwrap(), "play-pause");
+        assert_eq!(playerctl_arg("next").unwrap(), "next");
+        assert_eq!(playerctl_arg("prev").unwrap(), "previous");
+        assert_eq!(playerctl_arg("stop").unwrap(), "stop");
+        assert!(playerctl_arg("x").is_err());
+    }
+
+    #[test]
+    fn open_kinds() {
+        assert_eq!(open_kind("https://a.de"), OpenKind::Xdg);
+        assert_eq!(open_kind("/tmp"), OpenKind::Xdg);
+        assert_eq!(open_kind("/usr/bin/env"), OpenKind::Run);
+        assert_eq!(open_kind("sh"), OpenKind::Run);
+        assert_eq!(open_kind("org.gnome.Nautilus.desktop"), OpenKind::Desktop);
+    }
+
+    #[test]
+    fn args_split_like_a_shell_without_one() {
+        assert_eq!(split_args(r#"--new-window "a b" 'c d' e\ f"#).unwrap(), ["--new-window", "a b", "c d", "e f"]);
+        assert_eq!(split_args("").unwrap(), Vec::<String>::new());
+        assert!(split_args("\"unterminated").is_err());
+    }
 }
 
 #[cfg(test)]
