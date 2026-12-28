@@ -256,7 +256,7 @@ fn launch(shared: Arc<Shared>, plan: Plan) -> Running {
     let (p, s, supervisor) = (plan.clone(), stop.clone(), std::thread::current());
     let thread = std::thread::spawn(move || {
         let mic = p.mic.clone();
-        let result = session(&shared, &p, &s, &supervisor, |rate| {
+        let result = session(&shared, &p, &s, &supervisor, move |rate| {
             Ok(Box::new(Capture::open(&mic, rate)?) as Box<dyn Input>)
         });
         shared.running.store(false, SeqCst);
@@ -293,8 +293,8 @@ fn resolve(o: &Options, pulse: Option<&Pulse>) -> std::result::Result<Plan, Faul
 /* ---------- Geräte ---------- */
 
 trait Input {
-    /// Wartet auf den nächsten Block, schiebt ihn in den Kern und liefert die Anzahl der Samples.
-    fn read(&mut self, core: &mut Core) -> Result<usize, Fault>;
+    /// Wartet auf den nächsten Block und liefert ihn.
+    fn read(&mut self) -> Result<Vec<f32>, Fault>;
     /// Alter des neuesten gelieferten Samples
     fn lag(&self) -> Duration;
 }
@@ -321,11 +321,9 @@ impl Capture {
 }
 
 impl Input for Capture {
-    fn read(&mut self, core: &mut Core) -> Result<usize, Fault> {
+    fn read(&mut self) -> Result<Vec<f32>, Fault> {
         self.pulse.read(&mut self.buf).map_err(|_| no_mic())?;
-        let samples: Vec<f32> = self.buf.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
-        core.push(&samples);
-        Ok(samples.len())
+        Ok(self.buf.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect())
     }
     fn lag(&self) -> Duration {
         self.pulse.get_latency().map_or(Duration::ZERO, |l| Duration::from_micros(l.0))
@@ -353,40 +351,84 @@ impl Output {
 }
 
 /// Eine Verbindung vom Mikrofon zum Raku-Mikrofon, bis `stop` oder ein Gerät ausfällt.
-/// Alles läuft in diesem einen Thread; der Server taktet beide Seiten mit derselben Uhr.
+/// Mikrofon und Raku-Mikrofon laufen in PipeWire oft an verschiedenen Uhren. Deshalb liest
+/// ein eigener Thread das Mikrofon, und der Ausgang holt im eigenen Takt feste Blöcke: Der
+/// Füllstand des Kerns zeigt so den Uhrenunterschied, und der Kern gleicht ihn unhörbar aus.
 fn session(
     shared: &Shared,
     plan: &Plan,
     stop: &AtomicBool,
     supervisor: &Thread,
-    input: impl FnOnce(u32) -> std::result::Result<Box<dyn Input>, Fault>,
+    input: impl FnOnce(u32) -> std::result::Result<Box<dyn Input>, Fault> + Send + 'static,
 ) -> std::result::Result<(), Fault> {
-    let mut core = Core::new(RATE, plan.delay_ms);
     // Erst das Raku-Mikrofon: Fehlt es, wird das echte gar nicht angefasst.
     let output = Output::open(RATE)?;
-    let mut input = input(RATE)?;
+    run_session(shared, plan, stop, supervisor, input, move |b| output.write(b))
+}
+
+/// Der Ablauf ohne Geräte, damit ihn ein Test mit künstlichen Uhren treiben kann.
+fn run_session(
+    shared: &Shared,
+    plan: &Plan,
+    stop: &AtomicBool,
+    supervisor: &Thread,
+    input: impl FnOnce(u32) -> std::result::Result<Box<dyn Input>, Fault> + Send + 'static,
+    mut write: impl FnMut(&[[i16; 2]]) -> std::result::Result<(), Fault>,
+) -> std::result::Result<(), Fault> {
+    let core = Arc::new(Mutex::new(Core::new(RATE, plan.delay_ms)));
+    let lag = Arc::new(AtomicU64::new(0));
+    let ended = Arc::new(AtomicBool::new(false));
+    let (opened_tx, opened) = std::sync::mpsc::channel::<()>();
+    let (c, l, e) = (core.clone(), lag.clone(), ended.clone());
+    // Das Mikrofon wird im lesenden Thread geöffnet; der Pulse-Strom bleibt so in einem Thread.
+    let reader = std::thread::spawn(move || -> std::result::Result<(), Fault> {
+        let res = (|| {
+            let mut input = input(RATE)?;
+            let _ = opened_tx.send(());
+            while !e.load(SeqCst) {
+                let samples = input.read()?;
+                c.lock().unwrap().push(&samples);
+                l.store(input.lag().as_micros() as u64, SeqCst);
+            }
+            Ok(())
+        })();
+        e.store(true, SeqCst);
+        res
+    });
+    let finish = |reader: JoinHandle<std::result::Result<(), Fault>>| {
+        ended.store(true, SeqCst);
+        reader.join().unwrap_or_else(|_| Err(Fault(Status::Error, "Piepser: interner Fehler".into())))
+    };
+    // Scheitert das Öffnen, endet der Thread ohne Meldung; sein Ergebnis sagt warum.
+    if opened.recv().is_err() {
+        return finish(reader);
+    }
     let mut seen = shared.seen.load(SeqCst);
     shared.running.store(true, SeqCst);
     supervisor.unpark();
-    let mut block = vec![[0i16; 2]; 0];
-    while !stop.load(SeqCst) {
-        // Reihenfolge ist wichtig: erst alles Gesagte holen, dann die Taste, dann ausgeben.
-        let n = input.read(&mut core)?;
-        let hold = shared.hold.load(SeqCst);
-        core.hold(hold >> 1 != seen >> 1, hold & 1 == 1, input.lag());
-        seen = hold;
-        shared.seen.store(hold, SeqCst);
-        let (tone, pitch, level) = unpack(shared.tone.load(SeqCst));
-        core.tone(tone, pitch, level);
-        block.resize(n, [0; 2]);
-        core.render(&mut block);
-        output.write(&block)?;
-        if core.active() != shared.active.load(SeqCst) {
-            shared.active.store(core.active(), SeqCst);
-            supervisor.unpark();
+    let mut block = vec![[0i16; 2]; (RATE * BLOCK_MS / 1000) as usize];
+    while !stop.load(SeqCst) && !ended.load(SeqCst) {
+        {
+            let mut core = core.lock().unwrap();
+            let hold = shared.hold.load(SeqCst);
+            core.hold(hold >> 1 != seen >> 1, hold & 1 == 1, Duration::from_micros(lag.load(SeqCst)));
+            seen = hold;
+            shared.seen.store(hold, SeqCst);
+            let (tone, pitch, level) = unpack(shared.tone.load(SeqCst));
+            core.tone(tone, pitch, level);
+            core.render(&mut block);
+            if core.active() != shared.active.load(SeqCst) {
+                shared.active.store(core.active(), SeqCst);
+                supervisor.unpark();
+            }
+        }
+        // Blockiert, bis im Ausgang Platz ist: Das ist der Takt des Raku-Mikrofons.
+        if let Err(f) = write(&block) {
+            let _ = finish(reader);
+            return Err(f);
         }
     }
-    Ok(())
+    finish(reader)
 }
 
 /* ---------- Kern: Verzögerung, Zensur, Uhrenausgleich ---------- */
@@ -975,6 +1017,57 @@ mod tests {
         assert_eq!(json(Status::Running, true), r#"{"status":"running","active":true}"#);
     }
 
+
+    /// Mikrofon mit eigener Uhr: liefert alle `every` 480 Samples eines Tons.
+    struct SlowMic {
+        every: Duration,
+        n: usize,
+    }
+
+    impl Input for SlowMic {
+        fn read(&mut self) -> std::result::Result<Vec<f32>, Fault> {
+            std::thread::sleep(self.every);
+            let block = (0..480).map(|i| ((self.n + i) as f32 * 0.06).sin() * 0.5).collect();
+            self.n += 480;
+            Ok(block)
+        }
+        fn lag(&self) -> Duration {
+            Duration::ZERO
+        }
+    }
+
+    #[test]
+    fn output_keeps_its_own_clock() {
+        let shared = Shared::new(Options { enabled: true, source: None, delay_ms: 100, tone: Tone::Beep, pitch: 1000, level: 0.5 });
+        let plan = Plan { mic: String::new(), delay_ms: 100 };
+        let stop = Arc::new(AtomicBool::new(false));
+        let s = stop.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(1000));
+            s.store(true, SeqCst);
+        });
+        // Das Mikrofon liefert nur halb so schnell, wie der Ausgang abholt.
+        let mut writes = 0;
+        let res = run_session(&shared, &plan, &stop, &std::thread::current(), |_| Ok(Box::new(SlowMic { every: Duration::from_millis(20), n: 0 }) as Box<dyn Input>), |b| {
+            assert_eq!(b.len(), 480);
+            writes += 1;
+            std::thread::sleep(Duration::from_millis(10));
+            Ok(())
+        });
+        assert!(res.is_ok());
+        // Gleichschritt mit dem Mikrofon ergäbe etwa 50; der Ausgang bestimmt den Takt.
+        assert!((85..=105).contains(&writes), "{writes} Blöcke");
+    }
+
+    #[test]
+    fn broken_mic_ends_the_session_with_its_fault() {
+        let shared = Shared::new(Options { enabled: true, source: None, delay_ms: 100, tone: Tone::Beep, pitch: 1000, level: 0.5 });
+        let plan = Plan { mic: String::new(), delay_ms: 100 };
+        let stop = AtomicBool::new(false);
+        let res = run_session(&shared, &plan, &stop, &std::thread::current(), |_| Err(no_mic()), |_| Ok(()));
+        assert_eq!(res.unwrap_err().0, Status::NoMic);
+        assert!(!shared.running.load(SeqCst));
+    }
 
     /* ---------- Am echten Audio-Server: cargo test censor -- --ignored --test-threads=1 ---------- */
 
