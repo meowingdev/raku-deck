@@ -1,7 +1,5 @@
 //! Zwischenablage: Text einfügen, Merkplätze.
 
-use std::path::Path;
-
 /// Mehr wird nicht gemerkt.
 pub const MAX_CHARS: usize = 100_000;
 
@@ -61,14 +59,6 @@ pub fn paste(text: &str) -> Result<(), String> {
         write(&before)?;
     }
     sent
-}
-
-pub fn sharex(_task: &str) -> Result<(), String> {
-    Err("Noch nicht portiert".into())
-}
-
-pub fn sharex_upload(_file: &Path) -> Result<(), String> {
-    Err("Noch nicht portiert".into())
 }
 
 #[cfg(test)]

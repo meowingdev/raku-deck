@@ -14,6 +14,7 @@ mod obs;
 mod pairing;
 mod pulse;
 mod rakumic;
+mod shot;
 mod sysmon;
 mod tools;
 mod video;
@@ -348,6 +349,8 @@ enum ClientMsg {
     },
     SoundDevice { name: Option<String> },
     SoundMic { mic: bool, monitor: bool },
+    /// Programm zum Hochladen von Aufnahmen und Clips
+    UploadCommand { cmd: String },
     OpenSounds,
     /// Antwort auf eine Anfrage aus dem WLAN, siehe `pairing`
     PairAnswer { id: u64, allow: bool },
@@ -358,7 +361,7 @@ impl ClientMsg {
     fn pc_only(&self) -> bool {
         match self {
             ClientMsg::DeckSave { .. } | ClientMsg::SoundDevice { .. } | ClientMsg::OpenSounds => true,
-            ClientMsg::SoundMic { .. } => true,
+            ClientMsg::SoundMic { .. } | ClientMsg::UploadCommand { .. } => true,
             ClientMsg::ImageUpload { .. } | ClientMsg::Autostart { .. } | ClientMsg::Quit => true,
             ClientMsg::PairAnswer { .. } => true,
             ClientMsg::Do { action } => action.needs_saved_button(),
@@ -976,6 +979,7 @@ fn handle(app: &Arc<App>, msg: ClientMsg, local: bool, me: u64, reply: &tmpsc::U
             let _ = app.sound_tx.send(SoundCmd::Routes { mic, monitor });
             apply_mic_route(app);
         }
+        ClientMsg::UploadCommand { cmd } => change_config(app, |c| c.upload_command = cmd.trim().to_string())?,
         ClientMsg::OpenSounds => actions::open(&app.dir.join("sounds").to_string_lossy(), "")?,
         ClientMsg::PairAnswer { id, allow } => drop(app.pairing.answer(id, allow)),
     }
@@ -1036,7 +1040,15 @@ fn perform(app: &Arc<App>, action: Action) {
         // Braucht die Kennung der Taste, siehe ClientMsg::Press.
         Action::Clip => {}
         Action::Paste { text } => blocking(app, move || clipboard::paste(&text)),
-        Action::Sharex { task } => blocking(app, move || clipboard::sharex(&task)),
+        Action::Sharex { task } => {
+            let (cmd, errors) = (app.config.lock().unwrap().upload_command.clone(), app.errors.clone());
+            blocking(app, move || {
+                if let Some(msg) = shot::run(&task, &cmd)? {
+                    let _ = errors.send(msg);
+                }
+                Ok(())
+            })
+        }
         Action::Censor => {
             app.holds.lock().unwrap().press(0, Instant::now(), TAP);
             apply_holds(app);
@@ -1077,7 +1089,10 @@ async fn make_clip(app: Arc<App>, seconds: u32) {
         Err(_) => return say("OBS ist nicht verbunden".into()),
     };
     let name = clip::clip_name(&clip::now_local(), seconds);
-    let upload = app.config.lock().unwrap().settings.clip_upload;
+    let (upload, command) = {
+        let c = app.config.lock().unwrap();
+        (c.settings.clip_upload, c.upload_command.clone())
+    };
     let errors = app.errors.clone();
     let _ = tokio::task::spawn_blocking(move || {
         let say = |m: String| drop(errors.send(m));
@@ -1087,8 +1102,9 @@ async fn make_clip(app: Arc<App>, seconds: u32) {
             None => say(format!("Clip gespeichert ({seconds} s)")),
         }
         if upload {
-            say(match clipboard::sharex_upload(&file) {
-                Ok(()) => "Clip wird hochgeladen".into(),
+            say(match shot::upload(&file, &command) {
+                Ok(Some(_)) => "Clip hochgeladen, Link in der Zwischenablage".into(),
+                Ok(None) => "Kein Upload-Befehl eingestellt".into(),
                 Err(e) => e,
             });
         }
@@ -1121,6 +1137,11 @@ mod tests {
 
     fn pc_only(json: &str) -> bool {
         serde_json::from_str::<ClientMsg>(json).unwrap().pc_only()
+    }
+
+    #[test]
+    fn tablet_cannot_set_upload_command() {
+        assert!(pc_only(r#"{"t":"upload_command","cmd":"rm -rf ~"}"#));
     }
 
     #[test]

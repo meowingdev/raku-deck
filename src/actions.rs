@@ -186,7 +186,7 @@ fn is_executable(path: &Path) -> bool {
 }
 
 /// Teilt Argumente wie eine Shell (Anführungszeichen, Backslash), führt aber nie eine aus.
-fn split_args(args: &str) -> Result<Vec<String>, String> {
+pub(crate) fn split_args(args: &str) -> Result<Vec<String>, String> {
     let (mut out, mut cur, mut quote, mut any) = (vec![], String::new(), None, false);
     let mut chars = args.chars();
     while let Some(c) = chars.next() {
