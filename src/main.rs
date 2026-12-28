@@ -10,6 +10,7 @@ mod clipboard;
 mod discovery;
 mod images;
 mod monitor;
+mod nextcloud;
 mod obs;
 mod pairing;
 mod pulse;
@@ -124,6 +125,9 @@ struct Config {
     /// Nur am PC änderbar, siehe ClientMsg::pc_only.
     #[serde(default)]
     upload_command: String,
+    /// Nextcloud-Konto; hat Vorrang vor dem Upload-Befehl. Nur am PC änderbar.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    nextcloud: Option<nextcloud::Account>,
     /// Welche mitgelieferten Tasten dieses Deck schon bekommen hat, siehe upgrade_deck()
     #[serde(default)]
     revision: u32,
@@ -275,6 +279,10 @@ struct App {
     censor_tx: censor::Handle,
     monitor_tx: monitor::Handle,
     raku_mic: rakumic::RakuMic,
+    /// Nextcloud-Konto für die PC-Seite, ohne Passwort
+    nextcloud: Topic,
+    /// Eine Anmeldung bei Nextcloud läuft gerade
+    nextcloud_login: AtomicBool,
     pulse: Option<pulse::Pulse>,
     holds: Mutex<Holds>,
 }
@@ -351,6 +359,10 @@ enum ClientMsg {
     SoundMic { mic: bool, monitor: bool },
     /// Programm zum Hochladen von Aufnahmen und Clips
     UploadCommand { cmd: String },
+    /// Anmelden bei Nextcloud im Browser
+    NextcloudConnect { server: String },
+    NextcloudFolder { folder: String },
+    NextcloudDisconnect,
     OpenSounds,
     /// Antwort auf eine Anfrage aus dem WLAN, siehe `pairing`
     PairAnswer { id: u64, allow: bool },
@@ -362,6 +374,7 @@ impl ClientMsg {
         match self {
             ClientMsg::DeckSave { .. } | ClientMsg::SoundDevice { .. } | ClientMsg::OpenSounds => true,
             ClientMsg::SoundMic { .. } | ClientMsg::UploadCommand { .. } => true,
+            ClientMsg::NextcloudConnect { .. } | ClientMsg::NextcloudFolder { .. } | ClientMsg::NextcloudDisconnect => true,
             ClientMsg::ImageUpload { .. } | ClientMsg::Autostart { .. } | ClientMsg::Quit => true,
             ClientMsg::PairAnswer { .. } => true,
             ClientMsg::Do { action } => action.needs_saved_button(),
@@ -457,7 +470,7 @@ fn load_config(dir: &Path) -> Result<Config, String> {
             let mut raw = [0u8; 16];
             getrandom::fill(&mut raw).map_err(|e| e.to_string())?;
             let token = raw.iter().map(|b| format!("{b:02x}")).collect();
-            let c = Config { token, port: 7270, sound_device: None, sound_mic: true, sound_monitor: true, settings: Settings::default(), upload_command: String::new(), revision: REVISION, buttons: default_buttons() };
+            let c = Config { token, port: 7270, sound_device: None, sound_mic: true, sound_monitor: true, settings: Settings::default(), upload_command: String::new(), nextcloud: None, revision: REVISION, buttons: default_buttons() };
             save_config(dir, &c)?;
             Ok(c)
         }
@@ -466,9 +479,33 @@ fn load_config(dir: &Path) -> Result<Config, String> {
 }
 
 fn save_config(dir: &Path, c: &Config) -> Result<(), String> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
     let tmp = dir.join("deck.json.tmp");
     let json = serde_json::to_vec_pretty(c).map_err(|e| e.to_string())?;
-    std::fs::write(&tmp, json).and_then(|_| std::fs::rename(&tmp, dir.join("deck.json"))).map_err(|e| e.to_string())
+    // Schlüssel und Zugangsdaten: nur für dich lesbar.
+    let _ = std::fs::remove_file(&tmp);
+    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp).map_err(|e| e.to_string())?;
+    f.write_all(&json).and_then(|_| f.sync_all()).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, dir.join("deck.json")).map_err(|e| e.to_string())
+}
+
+/// Wohin Aufnahmen und Clips hochgeladen werden.
+fn upload_target(c: &Config) -> shot::Upload {
+    match (&c.nextcloud, c.upload_command.trim()) {
+        (Some(a), _) => shot::Upload::Nextcloud(a.clone()),
+        (None, "") => shot::Upload::None,
+        (None, cmd) => shot::Upload::Command(cmd.to_string()),
+    }
+}
+
+/// Zielordner in der Nextcloud; nie nach oben heraus.
+fn clean_folder(raw: &str) -> Result<String, String> {
+    let parts: Vec<&str> = raw.split('/').map(str::trim).filter(|p| !p.is_empty()).collect();
+    if parts.iter().any(|p| *p == "." || *p == "..") {
+        return Err("Ungültiger Ordner".into());
+    }
+    Ok(parts.join("/"))
 }
 
 /// Adressen, unter denen das Tablet den PC erreicht; die Hauptverbindung zuerst.
@@ -561,6 +598,12 @@ async fn run() -> Result<(), String> {
         sound_tx,
         censor_tx,
         raku_mic,
+        nextcloud: {
+            let t = topic();
+            audio::publish(&t, &config.nextcloud.as_ref().map(nextcloud::Account::public));
+            t
+        },
+        nextcloud_login: AtomicBool::new(false),
         pulse,
         holds: Mutex::default(),
         selection,
@@ -798,6 +841,8 @@ async fn writer(mut tx: Out, app: Arc<App>, mut replies: tmpsc::UnboundedReceive
     let mut errors = app.errors.subscribe();
     let mut pair = app.pairing.subscribe();
     pair.mark_changed();
+    let mut cloud = app.nextcloud.subscribe();
+    cloud.mark_changed();
     let topics = [&app.devices, &app.settings, &app.censor, &app.monitor, &app.system, &app.clips];
     let [mut devices, mut settings, mut censor, mut monitor, mut system, mut clips] = topics.map(|t| {
         let mut r = t.subscribe();
@@ -829,6 +874,8 @@ async fn writer(mut tx: Out, app: Arc<App>, mut replies: tmpsc::UnboundedReceive
             Ok(_) = devices.changed() => ("devices", devices.borrow_and_update().clone()),
             // Anfragen zum Verbinden sieht nur der PC.
             Ok(_) = pair.changed(), if local => ("pair_request", pair.borrow_and_update().clone()),
+            // Konto und Ordner sieht nur der PC.
+            Ok(_) = cloud.changed(), if local => ("nextcloud", cloud.borrow_and_update().clone()),
             Some(r) = replies.recv() => ("image", r.to_string().into()),
             Ok(e) = errors.recv() => ("error", Value::from(e).to_string().into()),
             Ok(_) = meters.changed() => ("meters", meters.borrow_and_update().clone()),
@@ -1007,6 +1054,67 @@ fn handle(app: &Arc<App>, msg: ClientMsg, local: bool, me: u64, reply: &tmpsc::U
             let _ = app.sound_tx.send(SoundCmd::Routes { mic, monitor });
             apply_mic_route(app);
         }
+        ClientMsg::NextcloudConnect { server } => {
+            let server = nextcloud::normalize_server(&server)?;
+            if app.nextcloud_login.swap(true, Ordering::SeqCst) {
+                return Err("Die Anmeldung bei Nextcloud läuft schon".into());
+            }
+            let app = app.clone();
+            tokio::task::spawn_blocking(move || {
+                let say = |m: String| drop(app.errors.send(m));
+                let res = (|| -> Result<nextcloud::Account, String> {
+                    let start = nextcloud::start_login(&server)?;
+                    tools::spawn_detached("xdg-open", &[&start.login])?;
+                    say("Im Browser bei Nextcloud anmelden und Zugriff gewähren …".into());
+                    let mut a = nextcloud::finish_login(&server, &start, Duration::from_secs(2), Duration::from_secs(20 * 60))?;
+                    // Im Schlüsselbund, wenn einer läuft; sonst in deck.json, nur für dich lesbar.
+                    if let Some(p) = a.password.clone()
+                        && nextcloud::store_secret(&a, &p)? {
+                            a.password = None;
+                        }
+                    Ok(a)
+                })();
+                app.nextcloud_login.store(false, Ordering::SeqCst);
+                match res {
+                    Ok(a) => {
+                        let user = a.user.clone();
+                        let public = serde_json::to_value(a.public()).unwrap_or_default();
+                        match change_config(&app, |c| c.nextcloud = Some(a)) {
+                            Ok(()) => {
+                                audio::publish(&app.nextcloud, &public);
+                                say(format!("Nextcloud verbunden: {user}"));
+                            }
+                            Err(e) => say(e),
+                        }
+                    }
+                    Err(e) => say(e),
+                }
+            });
+        }
+        ClientMsg::NextcloudFolder { folder } => {
+            let folder = clean_folder(&folder)?;
+            change_config(app, |c| {
+                if let Some(a) = &mut c.nextcloud {
+                    a.folder = folder;
+                }
+            })?;
+            let c = app.config.lock().unwrap();
+            audio::publish(&app.nextcloud, &c.nextcloud.as_ref().map(nextcloud::Account::public));
+        }
+        ClientMsg::NextcloudDisconnect => {
+            let old = app.config.lock().unwrap().nextcloud.clone();
+            change_config(app, |c| c.nextcloud = None)?;
+            audio::publish(&app.nextcloud, &None::<()>);
+            if let Some(a) = old {
+                let errors = app.errors.clone();
+                tokio::task::spawn_blocking(move || {
+                    let _ = errors.send(match nextcloud::disconnect(&a) {
+                        Ok(()) => "Nextcloud getrennt".into(),
+                        Err(e) => e,
+                    });
+                });
+            }
+        }
         ClientMsg::UploadCommand { cmd } => change_config(app, |c| c.upload_command = cmd.trim().to_string())?,
         ClientMsg::OpenSounds => actions::open(&app.dir.join("sounds").to_string_lossy(), "")?,
         ClientMsg::PairAnswer { id, allow } => drop(app.pairing.answer(id, allow)),
@@ -1069,9 +1177,9 @@ fn perform(app: &Arc<App>, action: Action) {
         Action::Clip => {}
         Action::Paste { text } => blocking(app, move || clipboard::paste(&text)),
         Action::Sharex { task } => {
-            let (cmd, errors) = (app.config.lock().unwrap().upload_command.clone(), app.errors.clone());
+            let (target, errors) = (upload_target(&app.config.lock().unwrap()), app.errors.clone());
             blocking(app, move || {
-                if let Some(msg) = shot::run(&task, &cmd)? {
+                if let Some(msg) = shot::run(&task, &target)? {
                     let _ = errors.send(msg);
                 }
                 Ok(())
@@ -1117,9 +1225,9 @@ async fn make_clip(app: Arc<App>, seconds: u32) {
         Err(_) => return say("OBS ist nicht verbunden".into()),
     };
     let name = clip::clip_name(&clip::now_local(), seconds);
-    let (upload, command) = {
+    let (upload, target) = {
         let c = app.config.lock().unwrap();
-        (c.settings.clip_upload, c.upload_command.clone())
+        (c.settings.clip_upload, upload_target(&c))
     };
     let errors = app.errors.clone();
     let _ = tokio::task::spawn_blocking(move || {
@@ -1130,9 +1238,9 @@ async fn make_clip(app: Arc<App>, seconds: u32) {
             None => say(format!("Clip gespeichert ({seconds} s)")),
         }
         if upload {
-            say(match shot::upload(&file, &command) {
+            say(match shot::upload(&file, &target) {
                 Ok(Some(_)) => "Clip hochgeladen, Link in der Zwischenablage".into(),
-                Ok(None) => "Kein Upload-Befehl eingestellt".into(),
+                Ok(None) => "Kein Upload eingestellt (Nextcloud oder Upload-Befehl)".into(),
                 Err(e) => e,
             });
         }
@@ -1165,6 +1273,43 @@ mod tests {
 
     fn pc_only(json: &str) -> bool {
         serde_json::from_str::<ClientMsg>(json).unwrap().pc_only()
+    }
+
+    #[test]
+    fn tablet_cannot_touch_nextcloud() {
+        assert!(pc_only(r#"{"t":"nextcloud_connect","server":"evil.example"}"#));
+        assert!(pc_only(r#"{"t":"nextcloud_folder","folder":"x"}"#));
+        assert!(pc_only(r#"{"t":"nextcloud_disconnect"}"#));
+    }
+
+    #[test]
+    fn nextcloud_wins_over_upload_command() {
+        let mut c: Config = serde_json::from_str(r#"{"token":"x","port":1,"buttons":[]}"#).unwrap();
+        assert!(matches!(upload_target(&c), shot::Upload::None));
+        c.upload_command = "printf %s".into();
+        assert!(matches!(upload_target(&c), shot::Upload::Command(ref s) if s == "printf %s"));
+        c.nextcloud = Some(nextcloud::Account { server: "https://c".into(), user: "u".into(), folder: "f".into(), password: None });
+        assert!(matches!(upload_target(&c), shot::Upload::Nextcloud(_)));
+    }
+
+    #[test]
+    fn deck_json_is_only_readable_by_its_owner() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("raku-perm-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let c: Config = serde_json::from_str(r#"{"token":"geheim","port":1,"buttons":[]}"#).unwrap();
+        save_config(&dir, &c).unwrap();
+        let mode = std::fs::metadata(dir.join("deck.json")).unwrap().permissions().mode() & 0o777;
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(mode, 0o600);
+    }
+
+    #[test]
+    fn nextcloud_folder_stays_inside() {
+        assert_eq!(clean_folder(" /Raku Deck/clips/ "), Ok("Raku Deck/clips".into()));
+        assert!(clean_folder("../x").is_err());
+        assert!(clean_folder("a/../../b").is_err());
+        assert_eq!(clean_folder(""), Ok(String::new()));
     }
 
     #[test]

@@ -284,12 +284,25 @@
       <p class="note">Clips speichern die letzten Sekunden aus OBS. Dafür muss OBS laufen; das Deck stellt den Replay-Puffer auf 3 Minuten.</p>
       <div class="card">
         <h3>Clips</h3>
-        <label class="switch"><input type="checkbox" id="setclipupload"><i></i>Clips mit dem Upload-Befehl hochladen</label>
+        <label class="switch"><input type="checkbox" id="setclipupload"><i></i>Clips hochladen (Nextcloud oder Upload-Befehl)</label>
         <div id="cliptemplate" class="row" hidden><button type="button" data-template="obsclip">Clip-Ordner anlegen</button></div>
+      </div>
+      <div class="card" id="cloudcard" hidden>
+        <h3>Nextcloud</h3>
+        <p class="note">Clips und Aufnahmen landen in deiner Nextcloud, der Freigabe-Link in der Zwischenablage. Du meldest dich im Browser an; Raku Deck bekommt nur ein App-Passwort, das du in Nextcloud jederzeit widerrufen kannst.</p>
+        <p id="cloudinfo" class="note" role="status"></p>
+        <div id="cloudlogin">
+          <label class="field">Adresse <input type="text" id="cloudserver" placeholder="cloud.example.org" autocomplete="off" spellcheck="false"></label>
+          <button type="button" id="cloudconnect" class="primary">Mit Nextcloud verbinden</button>
+        </div>
+        <div id="cloudopts" hidden>
+          <label class="field">Ordner <input type="text" id="cloudfolder" autocomplete="off" spellcheck="false"></label>
+          <button type="button" id="clouddisconnect">Nextcloud trennen</button>
+        </div>
       </div>
       <div class="card" id="uploadcard" hidden>
         <h3>Hochladen</h3>
-        <p class="note">Ein Programm oder Skript, das Clips und Aufnahmen hochlädt, z. B. zu deiner Nextcloud. Es bekommt den Dateipfad als letztes Argument; was es ausgibt, landet als Link in der Zwischenablage. Zugangsdaten gehören ins Skript, nicht hierher.</p>
+        <p class="note">Ohne Nextcloud: ein Programm oder Skript, das Clips und Aufnahmen hochlädt. Es bekommt den Dateipfad als letztes Argument; was es ausgibt, landet als Link in der Zwischenablage. Zugangsdaten gehören ins Skript, nicht hierher.</p>
         <label class="field">Upload-Befehl <input type="text" id="setupload" placeholder="z. B. ~/bin/hochladen.sh" autocomplete="off" spellcheck="false"></label>
       </div>
     </section>

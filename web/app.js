@@ -226,7 +226,7 @@ const on = {
     $("pcopts").hidden = !d.local;
     $("connectcard").hidden = !d.local;
     offerUpdate();
-    for (const id of ["connect", "opensounds", "devicebox", "padopts", "uploadcard"]) $(id).hidden = !d.local;
+    for (const id of ["connect", "opensounds", "devicebox", "padopts", "uploadcard", "cloudcard"]) $(id).hidden = !d.local;
     // Den Equalizer gibt es nicht überall; er bleibt dann ganz verborgen.
     for (const n of document.querySelectorAll("[data-eq]")) n.hidden = !d.eq;
     fillActions($("actionsearch").value);
@@ -247,6 +247,7 @@ const on = {
   obs(d) { S.obs = d || {}; renderObs(); renderPressed(); },
   sounds(d) { S.sounds = d || []; renderSounds(); },
   devices(d) { S.devices = d || {}; renderSettings(); },
+  nextcloud(d) { S.cloud = d; renderCloud(); },
   settings(d) {
     const columns = S.settings?.columns;
     S.settings = d;
@@ -1406,6 +1407,22 @@ $("tomic").onchange = $("monitor").onchange = () => {
   send({ t: "sound_mic", mic: $("tomic").checked, monitor: $("monitor").checked });
 };
 $("setupload").onchange = (e) => send({ t: "upload_command", cmd: e.target.value });
+
+/* Nextcloud: nur am PC. Das Passwort kennt die Seite nie. */
+function renderCloud() {
+  const c = S.cloud;
+  $("cloudlogin").hidden = !!c;
+  $("cloudopts").hidden = !c;
+  $("cloudinfo").textContent = c ? t("Verbunden als {x}", `${c.user} @ ${c.server.replace(/^https?:\/\//, "")}`) : "";
+  if (c && document.activeElement !== $("cloudfolder")) $("cloudfolder").value = c.folder;
+}
+$("cloudconnect").onclick = () => {
+  const server = $("cloudserver").value.trim();
+  if (!server) return toast(t("Bitte die Adresse deiner Nextcloud eingeben, z. B. cloud.example.org"));
+  send({ t: "nextcloud_connect", server });
+};
+$("cloudfolder").onchange = (e) => send({ t: "nextcloud_folder", folder: e.target.value });
+$("clouddisconnect").onclick = () => send({ t: "nextcloud_disconnect" });
 function renderDevices() {
   const { soundDevice, soundDevices } = S.hello;
   $("device").replaceChildren(new Option(t("Nichts, nur Standardausgabe"), ""), ...soundDevices.map((d) => new Option(d, d)));

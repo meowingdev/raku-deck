@@ -13,7 +13,7 @@ for (const m of read("web/app.js").matchAll(/\bt\("((?:[^"\\]|\\.)*)"/g)) need(J
 const html = read("web/index.html").replace(/<script[^]*?<\/script>|<head>[^]*?<\/head>|<!--[^]*?-->/g, "");
 for (const m of html.matchAll(/>([^<>]*[A-Za-zÄÖÜäöü][^<>]*)</g)) need(m[1].trim(), "index.html");
 // Servermeldungen: {name} im Rust-Text entspricht {x}
-for (const f of ["actions", "audio", "autostart", "clip", "clipboard", "images", "main", "monitor", "obs", "rakumic", "shot", "tools", "video"]) {
+for (const f of ["actions", "audio", "autostart", "clip", "clipboard", "images", "main", "monitor", "nextcloud", "obs", "rakumic", "shot", "tools", "video"]) {
   const code = read(`src/${f}.rs`).split("#[cfg(test)]")[0];
   for (const m of code.matchAll(/(?:Err\(|ok_or(?:_else)?\(|errors\.send\(|unwrap_or\(|Failed\(|write!\(f, |\|\w*\| |=> )(?:Error::Failed\()?(?:format!\()?"((?:[^"\\]|\\.)*)"/g)) {
     const text = JSON.parse(`"${m[1]}"`).replace(/\{\w*\}/g, "{x}");

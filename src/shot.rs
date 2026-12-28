@@ -89,9 +89,21 @@ fn run_upload(file: &Path, command: &str) -> Result<Option<String>, String> {
     Ok(Some(out).filter(|o| !o.is_empty()))
 }
 
-/// Lädt hoch und legt den Link in die Zwischenablage. Leerer Befehl: nichts tun.
-pub fn upload(file: &Path, command: &str) -> Result<Option<String>, String> {
-    let link = run_upload(file, command).map_err(|e| format!("Hochladen: {e}"))?;
+/// Wohin Aufnahmen und Clips gehen. Nextcloud hat Vorrang vor einem eigenen Befehl.
+#[derive(Clone)]
+pub enum Upload {
+    None,
+    Command(String),
+    Nextcloud(crate::nextcloud::Account),
+}
+
+/// Lädt hoch und legt den Link in die Zwischenablage. Ohne Ziel: nichts tun.
+pub fn upload(file: &Path, target: &Upload) -> Result<Option<String>, String> {
+    let link = match target {
+        Upload::None => None,
+        Upload::Command(c) => run_upload(file, c).map_err(|e| format!("Hochladen: {e}"))?,
+        Upload::Nextcloud(a) => Some(crate::nextcloud::upload(a, file)?),
+    };
     if let Some(l) = &link {
         clipboard::write(l)?;
     }
@@ -99,25 +111,25 @@ pub fn upload(file: &Path, command: &str) -> Result<Option<String>, String> {
 }
 
 /// Bild in die Zwischenablage, dann hochladen. Liefert die Meldung für die Oberfläche.
-fn finish_image(file: &Path, command: &str) -> Result<Option<String>, String> {
+fn finish_image(file: &Path, target: &Upload) -> Result<Option<String>, String> {
     let png = std::fs::read(file).map_err(|e| e.to_string())?;
     clipboard::write_as(&png, "image/png")?;
-    Ok(Some(match upload(file, command)? {
+    Ok(Some(match upload(file, target)? {
         Some(_) => "Bild hochgeladen, Link in der Zwischenablage".into(),
         None => "Bild gespeichert und kopiert".into(),
     }))
 }
 
-fn grim(args: &[&str], command: &str) -> Result<Option<String>, String> {
+fn grim(args: &[&str], target: &Upload) -> Result<Option<String>, String> {
     let file = new_file("png")?;
     let mut all = args.to_vec();
     let name = file.to_string_lossy();
     all.push(&name);
     tools::run("grim", &all)?;
-    finish_image(&file, command)
+    finish_image(&file, target)
 }
 
-fn stop_recording(command: &str) -> Result<Option<String>, String> {
+fn stop_recording(target: &Upload) -> Result<Option<String>, String> {
     let Some((mut child, file, gif)) = RECORDING.lock().unwrap().take() else {
         return Err("Es läuft keine Aufnahme".into());
     };
@@ -133,7 +145,7 @@ fn stop_recording(command: &str) -> Result<Option<String>, String> {
     } else {
         file
     };
-    Ok(Some(match upload(&file, command)? {
+    Ok(Some(match upload(&file, target)? {
         Some(_) => "Aufnahme hochgeladen, Link in der Zwischenablage".into(),
         None => format!("Aufnahme gespeichert: {}", file.display()),
     }))
@@ -164,13 +176,13 @@ fn ocr() -> Result<Option<String>, String> {
     Ok(Some("Text in der Zwischenablage".into()))
 }
 
-fn clipboard_upload(command: &str) -> Result<Option<String>, String> {
+fn clipboard_upload(target: &Upload) -> Result<Option<String>, String> {
     let types = tools::run("wl-paste", &["--list-types"]).map_err(|_| "Die Zwischenablage ist leer".to_string())?;
     if !types.lines().any(|t| t == "image/png") {
         return Err("Nur Bilder lassen sich hochladen".into());
     }
-    if command.trim().is_empty() {
-        return Err("Kein Upload-Befehl eingestellt".into());
+    if matches!(target, Upload::None) {
+        return Err("Kein Upload eingestellt (Nextcloud oder Upload-Befehl)".into());
     }
     let file = new_file("png")?;
     let png = std::process::Command::new("wl-paste")
@@ -179,11 +191,11 @@ fn clipboard_upload(command: &str) -> Result<Option<String>, String> {
         .map_err(|_| tools::missing("wl-paste"))?
         .stdout;
     std::fs::write(&file, png).map_err(|e| e.to_string())?;
-    Ok(upload(&file, command)?.map(|_| "Hochgeladen, Link in der Zwischenablage".into()))
+    Ok(upload(&file, target)?.map(|_| "Hochgeladen, Link in der Zwischenablage".into()))
 }
 
 /// Führt eine Aufgabe aus. Ok(Some) ist eine Meldung für die Oberfläche.
-pub fn run(task: &str, upload_command: &str) -> Result<Option<String>, String> {
+pub fn run(task: &str, target: &Upload) -> Result<Option<String>, String> {
     if GONE.contains(&task) {
         return Err("Diese Aufnahme-Aufgabe gibt es unter Linux nicht".into());
     }
@@ -193,21 +205,21 @@ pub fn run(task: &str, upload_command: &str) -> Result<Option<String>, String> {
     let recording = RECORDING.lock().unwrap().is_some();
     match task {
         "RectangleRegion" => match region()? {
-            Some(g) => grim(&["-g", &g], upload_command),
+            Some(g) => grim(&["-g", &g], target),
             None => Ok(None),
         },
         "PrintScreen" => {
             let out = output_at(&tools::run("hyprctl", &["-j", "monitors"])?, &tools::run("hyprctl", &["-j", "cursorpos"])?)?;
-            grim(&["-o", &out], upload_command)
+            grim(&["-o", &out], target)
         }
-        "ActiveWindow" => grim(&["-g", &window_geometry(&tools::run("hyprctl", &["-j", "activewindow"])?)?], upload_command),
-        "ScreenRecorder" | "ScreenRecorderGIF" if recording => stop_recording(upload_command),
+        "ActiveWindow" => grim(&["-g", &window_geometry(&tools::run("hyprctl", &["-j", "activewindow"])?)?], target),
+        "ScreenRecorder" | "ScreenRecorderGIF" if recording => stop_recording(target),
         "ScreenRecorder" => start_recording(false),
         "ScreenRecorderGIF" => start_recording(true),
-        "StopScreenRecording" => stop_recording(upload_command),
+        "StopScreenRecording" => stop_recording(target),
         "OCR" => ocr(),
         "ScreenColorPicker" => tools::run("hyprpicker", &["-a"]).map(|c| Some(format!("Farbe {c} in der Zwischenablage"))),
-        "ClipboardUpload" => clipboard_upload(upload_command),
+        "ClipboardUpload" => clipboard_upload(target),
         "OpenScreenshotsFolder" => {
             let dir = pictures_dir();
             std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -250,9 +262,9 @@ mod tests {
     #[test]
     fn old_tasks_are_refused() {
         for t in ["PinToScreen", "ScrollingCapture", "OpenHistory"] {
-            assert!(run(t, "").unwrap_err().contains("Linux"), "{t}");
+            assert!(run(t, &Upload::None).unwrap_err().contains("Linux"), "{t}");
         }
-        assert!(run("Quatsch", "").unwrap_err().contains("Unbekannte"));
+        assert!(run("Quatsch", &Upload::None).unwrap_err().contains("Unbekannte"));
     }
 
     #[test]
