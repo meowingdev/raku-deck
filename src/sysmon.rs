@@ -184,6 +184,8 @@ fn top(all: impl Iterator<Item = (String, f32, u64)>) -> Vec<Program> {
 
 /// NVIDIA-Schnittstelle, kommt mit dem Treiber. Ohne sie fehlt nur die Grafikkarte.
 struct Nvml {
+    /// Hält die Bibliothek geladen, solange die Zeiger unten gelten.
+    _lib: libloading::Library,
     device: *mut c_void,
     name: String,
     load: unsafe extern "C" fn(*mut c_void, *mut [u32; 2]) -> i32,
@@ -195,7 +197,33 @@ struct Nvml {
 
 impl Nvml {
     fn open() -> Option<Self> {
-        None
+        unsafe {
+            let lib = libloading::Library::new("libnvidia-ml.so.1").ok()?;
+            macro_rules! get {
+                ($name:literal) => {
+                    *lib.get($name).ok()?
+                };
+            }
+            let init: unsafe extern "C" fn() -> i32 = get!(b"nvmlInit_v2\0");
+            let first: unsafe extern "C" fn(u32, *mut *mut c_void) -> i32 = get!(b"nvmlDeviceGetHandleByIndex_v2\0");
+            let named: unsafe extern "C" fn(*mut c_void, *mut c_char, u32) -> i32 = get!(b"nvmlDeviceGetName\0");
+            let mut device = std::ptr::null_mut();
+            if init() != 0 || first(0, &mut device) != 0 {
+                return None;
+            }
+            let mut text = [0u8; 96];
+            let _ = named(device, text.as_mut_ptr().cast(), text.len() as u32);
+            let end = text.iter().position(|b| *b == 0).unwrap_or(0);
+            Some(Nvml {
+                device,
+                name: String::from_utf8_lossy(&text[..end]).into_owned(),
+                load: get!(b"nvmlDeviceGetUtilizationRates\0"),
+                temp: get!(b"nvmlDeviceGetTemperature\0"),
+                power: get!(b"nvmlDeviceGetPowerUsage\0"),
+                memory: get!(b"nvmlDeviceGetMemoryInfo\0"),
+                _lib: lib,
+            })
+        }
     }
 
     fn read(&self) -> Option<Gpu> {
@@ -226,6 +254,15 @@ mod tests {
         let t = top(all.into_iter().map(|(n, c, r)| (n.to_string(), c, r)));
         assert_eq!(t[0], Program { name: "zen".into(), cpu: 5.0, ram: 30 });
         assert_eq!(t[1].name, "obs64");
+    }
+
+    #[test]
+    #[ignore = "braucht eine NVIDIA-Karte"]
+    fn reads_gpu() {
+        let g = Nvml::open().expect("NVML");
+        let s = g.read().expect("Messung");
+        assert!(s.name.contains("GTX"), "{}", s.name);
+        assert!(s.load <= 100 && s.ram.is_some_and(|[used, total]| used <= total && total > 0));
     }
 
     #[test]
