@@ -318,7 +318,13 @@ fn targets(mic: bool, monitor: bool, mic_ready: bool, extra: Option<&str>) -> Ve
 }
 
 /// Ein Strom zum Server; spielt `samples`, bis sie aus sind oder `stop` sich ändert.
-fn stream(sink: Option<String>, channels: u8, rate: u32, samples: Arc<Vec<f32>>, stop: Arc<AtomicU64>, epoch: u64) -> Result<(), String> {
+/// Im Raku-Mikrofon mischt PipeWire Sounds und Stimme ohne Begrenzung. 6 dB Reserve lassen einem
+/// voll ausgesteuerten Sound und normaler Sprache zusammen Platz, ohne dass Discord übersteuert.
+fn gain(d: &Dest) -> f32 {
+    if *d == Dest::RakuMic { 0.5 } else { 1.0 }
+}
+
+fn stream(sink: Option<String>, gain: f32, channels: u8, rate: u32, samples: Arc<Vec<f32>>, stop: Arc<AtomicU64>, epoch: u64) -> Result<(), String> {
     let spec = Spec { format: Format::F32le, channels, rate };
     let s = Simple::new(None, "Raku Deck", Direction::Playback, sink.as_deref(), "Soundboard", &spec, None, None)
         .map_err(|e| format!("Soundausgabe: {e}"))?;
@@ -329,7 +335,7 @@ fn stream(sink: Option<String>, channels: u8, rate: u32, samples: Arc<Vec<f32>>,
             let _ = s.flush();
             return Ok(());
         }
-        let bytes: Vec<u8> = part.iter().flat_map(|x| x.to_le_bytes()).collect();
+        let bytes: Vec<u8> = part.iter().flat_map(|x| (x * gain).to_le_bytes()).collect();
         s.write(&bytes).map_err(|e| format!("Soundausgabe: {e}"))?;
     }
     let _ = s.drain();
@@ -390,10 +396,10 @@ impl Sounds {
         }
         let epoch = self.stops.load(SeqCst);
         for d in dests {
-            let sink = self.sink_for(&d)?;
+            let (sink, gain) = (self.sink_for(&d)?, gain(&d));
             let (samples, stop, errors) = (samples.clone(), self.stops.clone(), self.errors.clone());
             std::thread::spawn(move || {
-                if let Err(e) = stream(sink, channels, rate, samples, stop, epoch) {
+                if let Err(e) = stream(sink, gain, channels, rate, samples, stop, epoch) {
                     let _ = errors.send(e);
                 }
             });
@@ -472,6 +478,13 @@ mod tests {
         assert!(parse_hotkey("ctrl+quatsch").is_err());
         assert!(parse_hotkey("f25").is_err());
         assert!(parse_hotkey("").is_err());
+    }
+
+    #[test]
+    fn sounds_into_the_mic_leave_headroom() {
+        assert_eq!(gain(&Dest::RakuMic), 0.5);
+        assert_eq!(gain(&Dest::Default), 1.0);
+        assert_eq!(gain(&Dest::Device("x".into())), 1.0);
     }
 
     #[test]
@@ -559,7 +572,8 @@ mod tone_tests {
         let dir = std::env::temp_dir().join("raku_sounds_test");
         std::fs::create_dir_all(&dir).unwrap();
         let wav = dir.join("ton a.wav");
-        crate::tools::run("ffmpeg", &["-y", "-v", "error", "-f", "lavfi", "-i", "aevalsrc=0.5*sin(2*PI*440*t):d=1:s=44100", &wav.to_string_lossy()]).unwrap();
+        // Voll ausgesteuert, wie normalisierte MP3s: Im Raku-Mikrofon braucht die Stimme daneben Platz.
+        crate::tools::run("ffmpeg", &["-y", "-v", "error", "-f", "lavfi", "-i", "aevalsrc=0.99*sin(2*PI*440*t):d=1:s=44100", &wav.to_string_lossy()]).unwrap();
         let errors = broadcast::channel(4).0;
         let mut failed = errors.subscribe();
         // Nur ins Mikrofon, nicht selbst hören: Der Test bleibt still.
@@ -571,7 +585,7 @@ mod tone_tests {
         let heard = peak.level();
         tx.send(SoundCmd::Stop).unwrap();
         assert!(failed.try_recv().is_err());
-        assert!(heard > 0.3, "{heard}");
+        assert!((0.4..=0.52).contains(&heard), "Sound mit 6 dB Reserve: {heard}");
         tx.send(SoundCmd::Play("../etc/passwd".into())).unwrap();
         std::thread::sleep(std::time::Duration::from_millis(100));
         assert!(failed.try_recv().unwrap().contains("nicht gefunden"));

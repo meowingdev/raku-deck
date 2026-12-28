@@ -190,6 +190,14 @@ impl Pulse {
         self.generation.load(Relaxed)
     }
 
+    /// Nummer dieser Verbindung beim Server
+    #[cfg(test)]
+    fn client_index(&self) -> Result<u32, String> {
+        self.ask(|l, tx| {
+            let _ = tx.send(l.ctx.get_index().unwrap_or(u32::MAX));
+        })
+    }
+
     /// Führt `f` im Pulse-Thread aus und wartet auf das, was es über den Sender schickt.
     fn ask<T: Send + 'static>(&self, f: impl FnOnce(&mut Loop, Sender<T>) + Send + 'static) -> Result<T, String> {
         let (tx, rx) = channel();
@@ -426,7 +434,9 @@ mod tests {
         let pid = std::process::id().to_string();
         let clients = crate::tools::run("pactl", &["-f", "json", "list", "clients"]).unwrap();
         let all: serde_json::Value = serde_json::from_str(&clients).unwrap();
-        let me = all.as_array().unwrap().iter().find(|c| c["properties"]["application.process.id"] == pid.as_str() && c["properties"]["application.name"] == "Raku Deck").expect("eigener Client");
+        // Andere Tests im selben Prozess haben eigene Verbindungen mit gleichem Namen.
+        let index = p.client_index().unwrap();
+        let me = all.as_array().unwrap().iter().find(|c| c["index"] == index && c["properties"]["application.process.id"] == pid.as_str()).expect("eigener Client");
         let id = me["properties"]["object.id"].as_str().expect("object.id");
         crate::tools::run("pw-cli", &["destroy", id]).unwrap();
         let t = std::time::Instant::now();
