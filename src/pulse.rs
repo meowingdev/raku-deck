@@ -16,7 +16,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
-use std::sync::mpsc::{Sender, channel};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -70,11 +70,51 @@ struct Loop {
 pub struct Pulse {
     jobs: Sender<Job>,
     next: Arc<AtomicU64>,
+    /// Zählt die Verbindungen; ändert es sich, sind Pegel-Ströme und Module des Servers weg.
+    generation: Arc<AtomicU64>,
+}
+
+/// Verbindet einen neuen Context und wartet, bis er bereit ist oder scheitert.
+fn open(ml: &mut Mainloop) -> Result<Context, String> {
+    let none = || "Kein Audio-Server. Läuft pipewire-pulse?".to_string();
+    let mut props = Proplist::new().ok_or_else(none)?;
+    let _ = props.set_str(properties::APPLICATION_NAME, "Raku Deck");
+    let _ = props.set_str(properties::APPLICATION_ICON_NAME, "audio-card");
+    let mut ctx = Context::new_with_proplist(ml, "Raku Deck", &props).ok_or_else(none)?;
+    ctx.connect(None, ContextFlags::NOFLAGS, None).map_err(|_| none())?;
+    loop {
+        ml.iterate(true);
+        match ctx.get_state() {
+            State::Ready => return Ok(ctx),
+            State::Failed | State::Terminated => return Err(none()),
+            _ => {}
+        }
+    }
+}
+
+/// Arbeitet Aufträge ab, bis die Verbindung reißt (true) oder niemand mehr fragt (false).
+fn serve(ml: &mut Mainloop, l: &mut Loop, rx: &Receiver<Job>) -> bool {
+    loop {
+        loop {
+            match rx.try_recv() {
+                Ok(job) => job(l),
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => return false,
+            }
+        }
+        // Wartet höchstens 5 ms auf Ereignisse des Servers, dann kommen wieder Aufträge dran.
+        let alive = ml.prepare(Some(MicroSeconds(5_000))).is_ok() && ml.poll().is_ok() && ml.dispatch().is_ok();
+        if !alive || !matches!(l.ctx.get_state(), State::Ready) {
+            return true;
+        }
+    }
 }
 
 pub fn connect() -> Result<Pulse, String> {
     let (jobs, rx) = channel::<Job>();
     let (ready_tx, ready) = channel::<Result<(), String>>();
+    let generation = Arc::new(AtomicU64::new(1));
+    let g = generation.clone();
     std::thread::Builder::new()
         .name("pulse".into())
         .spawn(move || {
@@ -82,52 +122,37 @@ pub fn connect() -> Result<Pulse, String> {
                 let _ = ready_tx.send(Err("Pulse-Mainloop fehlt".into()));
                 return;
             };
-            let mut props = Proplist::new().expect("Proplist");
-            let _ = props.set_str(properties::APPLICATION_NAME, "Raku Deck");
-            let _ = props.set_str(properties::APPLICATION_ICON_NAME, "audio-card");
-            let Some(mut ctx) = Context::new_with_proplist(&ml, "Raku Deck", &props) else {
-                let _ = ready_tx.send(Err("Pulse-Context fehlt".into()));
-                return;
+            let ctx = match open(&mut ml) {
+                Ok(c) => c,
+                Err(e) => return drop(ready_tx.send(Err(e))),
             };
-            if ctx.connect(None, ContextFlags::NOFLAGS, None).is_err() {
-                let _ = ready_tx.send(Err("Kein Audio-Server. Läuft pipewire-pulse?".into()));
-                return;
-            }
-            loop {
-                ml.iterate(true);
-                match ctx.get_state() {
-                    State::Ready => break,
-                    State::Failed | State::Terminated => {
-                        let _ = ready_tx.send(Err("Kein Audio-Server. Läuft pipewire-pulse?".into()));
-                        return;
-                    }
-                    _ => {}
-                }
-            }
             let _ = ready_tx.send(Ok(()));
             let mut l = Loop { ctx, peaks: HashMap::new() };
-            loop {
+            // Neustart von PipeWire (Update, Absturz): neu verbinden, statt still tot zu bleiben.
+            while serve(&mut ml, &mut l, &rx) {
+                eprintln!("Verbindung zum Audio-Server verloren, verbinde neu …");
+                l.peaks.clear();
                 loop {
-                    match rx.try_recv() {
-                        Ok(job) => job(&mut l),
-                        Err(std::sync::mpsc::TryRecvError::Empty) => break,
-                        Err(std::sync::mpsc::TryRecvError::Disconnected) => return,
+                    std::thread::sleep(Duration::from_secs(1));
+                    // Aufträge aus der Zwischenzeit verwerfen: Wer wartet, bekommt sofort einen Fehler.
+                    loop {
+                        match rx.try_recv() {
+                            Ok(_) => {}
+                            Err(TryRecvError::Empty) => break,
+                            Err(TryRecvError::Disconnected) => return,
+                        }
                     }
-                }
-                // Wartet höchstens 5 ms auf Ereignisse des Servers, dann kommen wieder Aufträge dran.
-                if ml.prepare(Some(MicroSeconds(5_000))).is_err() || ml.poll().is_err() || ml.dispatch().is_err() {
-                    eprintln!("Verbindung zum Audio-Server verloren");
-                    return;
-                }
-                if !matches!(l.ctx.get_state(), State::Ready) {
-                    eprintln!("Verbindung zum Audio-Server verloren");
-                    return;
+                    if let Ok(ctx) = open(&mut ml) {
+                        l = Loop { ctx, peaks: HashMap::new() };
+                        g.fetch_add(1, Relaxed);
+                        break;
+                    }
                 }
             }
         })
         .map_err(|e| e.to_string())?;
     ready.recv_timeout(WAIT).map_err(|_| SLOW.to_string())??;
-    Ok(Pulse { jobs, next: Arc::new(AtomicU64::new(1)) })
+    Ok(Pulse { jobs, next: Arc::new(AtomicU64::new(1)), generation })
 }
 
 fn linear(v: &ChannelVolumes) -> f32 {
@@ -161,6 +186,10 @@ fn stream_info(index: u32, target: u32, p: &Proplist, name: &Option<std::borrow:
 }
 
 impl Pulse {
+    pub fn generation(&self) -> u64 {
+        self.generation.load(Relaxed)
+    }
+
     /// Führt `f` im Pulse-Thread aus und wartet auf das, was es über den Sender schickt.
     fn ask<T: Send + 'static>(&self, f: impl FnOnce(&mut Loop, Sender<T>) + Send + 'static) -> Result<T, String> {
         let (tx, rx) = channel();
@@ -386,6 +415,26 @@ impl Drop for PeakStream {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "braucht PipeWire, trennt kurz die eigene Verbindung"]
+    fn reconnects_after_losing_the_server() {
+        let p = connect().unwrap();
+        assert!(p.sinks().is_ok());
+        let first = p.generation();
+        // Wie ein Neustart von pipewire-pulse, nur für diese eine Verbindung.
+        let pid = std::process::id().to_string();
+        let clients = crate::tools::run("pactl", &["-f", "json", "list", "clients"]).unwrap();
+        let all: serde_json::Value = serde_json::from_str(&clients).unwrap();
+        let me = all.as_array().unwrap().iter().find(|c| c["properties"]["application.process.id"] == pid.as_str() && c["properties"]["application.name"] == "Raku Deck").expect("eigener Client");
+        let id = me["properties"]["object.id"].as_str().expect("object.id");
+        crate::tools::run("pw-cli", &["destroy", id]).unwrap();
+        let t = std::time::Instant::now();
+        while p.generation() == first || p.sinks().is_err() {
+            assert!(t.elapsed() < std::time::Duration::from_secs(5), "keine neue Verbindung");
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    }
 
     #[test]
     #[ignore = "braucht PipeWire"]

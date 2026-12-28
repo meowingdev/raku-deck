@@ -85,3 +85,18 @@ fn crash_leftovers_go_even_without_raku_mic() {
     wait_for("Rest wird beim Start abgeräumt", || !modules().contains("raku_leftover_startup"));
     let _ = pactl(&["unload-module", idx.trim()]);
 }
+
+#[test]
+#[ignore = "braucht PipeWire, legt kurz das Raku-Mikrofon an"]
+fn raku_mic_comes_back_when_it_vanishes() {
+    let d = data(7393, true);
+    let _c = Deck(Some(deck(&d)));
+    let present = || pactl(&["list", "short", "sources"]).contains("raku_mic\t");
+    wait_for("Raku-Mikrofon ist da", present);
+    // Wie nach einem Neustart von PipeWire: alles Angelegte ist weg.
+    for l in modules().lines().filter(|l| l.contains("raku_deck=1")) {
+        let _ = pactl(&["unload-module", l.split('\t').next().unwrap()]);
+    }
+    wait_for("Raku-Mikrofon kommt zurück", present);
+    wait_for("Stimme läuft wieder hinein", || modules().lines().any(|l| l.contains("module-loopback") && l.contains("raku_deck_voice")));
+}

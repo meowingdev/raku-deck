@@ -582,6 +582,13 @@ async fn run() -> Result<(), String> {
         tokio::task::block_in_place(|| rakumic::remove(p));
     }
     apply_mic_route(&app);
+    let checking = app.clone();
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            check_mic_route(&checking);
+        }
+    });
     let quitting = app.clone();
     tokio::spawn(async move {
         use tokio::signal::unix::{SignalKind, signal};
@@ -736,16 +743,29 @@ async fn pair(app: &Arc<App>, tx: &mut Out, rx: &mut futures_util::stream::Split
 /// Das Raku-Mikrofon gibt es, solange Auspiepen oder Sounds ins Mikrofon an sind.
 /// Ohne Auspiepen kommt die Stimme direkt hinein, damit Discord nicht verstummt.
 fn apply_mic_route(app: &App) {
+    check_mic_route(app);
+    app.censor_tx.options(app.config.lock().unwrap().settings.censor());
+}
+
+/// Stellt den Soll-Zustand her; läuft auch im Takt, damit ein Neustart von PipeWire das
+/// Raku-Mikrofon nicht dauerhaft verschwinden lässt. Dieselbe Meldung kommt nur einmal.
+fn check_mic_route(app: &App) {
+    static LAST: Mutex<Option<String>> = Mutex::new(None);
     let (censor, sound_mic, mic) = {
         let c = app.config.lock().unwrap();
         (c.settings.censor, c.sound_mic, c.settings.mic.clone())
     };
     let passthrough = (!censor).then_some(mic);
     let res = tokio::task::block_in_place(|| app.raku_mic.apply(censor || sound_mic, passthrough));
-    if let Err(e) = res {
-        let _ = app.errors.send(format!("Raku-Mikrofon: {e}"));
+    let mut last = LAST.lock().unwrap();
+    match res {
+        Err(e) if last.as_ref() != Some(&e) => {
+            let _ = app.errors.send(format!("Raku-Mikrofon: {e}"));
+            *last = Some(e);
+        }
+        Err(_) => {}
+        Ok(()) => *last = None,
     }
-    app.censor_tx.options(app.config.lock().unwrap().settings.censor());
 }
 
 /// Nie mit stummem Mikrofon oder liegengebliebenem Raku-Mikrofon verschwinden.

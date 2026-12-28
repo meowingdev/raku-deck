@@ -180,7 +180,13 @@ fn run(p: &Pulse, rx: Receiver<Cmd>, select: &Mutex<Selection>, mixer: &Topic, m
     let mut before_censor: Option<bool> = None;
     let mut next_scan = Instant::now();
     let mut last_meter = Instant::now();
+    let mut generation = p.generation();
     loop {
+        // Neue Verbindung zum Server: Die alten Pegel-Ströme gibt es dort nicht mehr.
+        if p.generation() != generation {
+            generation = p.generation();
+            gauges.clear();
+        }
         // Beim Auspiepen dasselbe Gerät behalten, sonst bliebe nach einem Wechsel das alte stumm.
         if Instant::now() >= next_scan && before_censor.is_none() {
             next_scan = Instant::now() + RESCAN;
