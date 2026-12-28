@@ -1,13 +1,18 @@
 //! Was eine Taste tun kann, plus die Linux-Seite davon: Tasten, Programme, Sounds.
 
-use rodio::cpal::traits::{DeviceTrait, HostTrait};
 use crate::censor::Tone;
-use rodio::{Decoder, DeviceSinkBuilder, MixerDeviceSink, Player, Source, cpal};
+use crate::pulse::Pulse;
+use crate::rakumic;
+use libpulse_binding::sample::{Format, Spec};
+use libpulse_binding::stream::Direction;
+use libpulse_simple_binding::Simple;
+use rodio::{Decoder, Source};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
 use serde::{Deserialize, Serialize};
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
-use std::time::{Duration, Instant};
+use std::sync::mpsc::{Sender, channel};
 use tokio::sync::broadcast;
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -246,6 +251,8 @@ pub enum SoundCmd {
     Device(Option<String>),
     /// Piep zum Mithören; None beendet ihn
     Tone(Option<(Tone, u32, f32)>),
+    /// Sounds ins Raku-Mikrofon, und ob man sie dabei selbst hört
+    Routes { mic: bool, monitor: bool },
 }
 
 /// Derselbe Ersatzton, den die anderen hören.
@@ -268,30 +275,6 @@ fn tone(kind: Tone, pitch: u32, level: f32) -> impl Iterator<Item = f32> + Send 
 
 const RATE: u32 = 48000;
 
-struct ToneSource<I>(I);
-
-impl<I: Iterator<Item = f32>> Iterator for ToneSource<I> {
-    type Item = f32;
-    fn next(&mut self) -> Option<f32> {
-        self.0.next()
-    }
-}
-
-impl<I: Iterator<Item = f32>> Source for ToneSource<I> {
-    fn current_span_len(&self) -> Option<usize> {
-        None
-    }
-    fn channels(&self) -> std::num::NonZeroU16 {
-        std::num::NonZeroU16::MIN
-    }
-    fn sample_rate(&self) -> std::num::NonZeroU32 {
-        std::num::NonZeroU32::new(RATE).unwrap()
-    }
-    fn total_duration(&self) -> Option<Duration> {
-        None
-    }
-}
-
 const SOUND_TYPES: [&str; 5] = ["mp3", "wav", "ogg", "flac", "m4a"];
 
 pub fn list_sounds(dir: &Path) -> Vec<String> {
@@ -306,113 +289,168 @@ pub fn list_sounds(dir: &Path) -> Vec<String> {
     out
 }
 
-pub fn sound_devices() -> Vec<String> {
-    let Ok(devices) = cpal::default_host().output_devices() else { return vec![] };
-    devices.filter_map(|d| device_name(&d)).collect()
+/// Ausgänge zur Wahl als Zweitgerät, mit ihrem Klartextnamen. Das Raku-Mikrofon zählt nicht.
+pub fn sound_devices(p: Option<&Pulse>) -> Vec<String> {
+    let Some(Ok(sinks)) = p.map(Pulse::sinks) else { return vec![] };
+    sinks.into_iter().filter(|n| n.name != rakumic::SINK).map(|n| n.description).collect()
 }
 
-fn device_name(d: &cpal::Device) -> Option<String> {
-    d.description().ok().map(|x| x.name().to_string())
+#[derive(Debug, PartialEq, Clone)]
+enum Dest {
+    RakuMic,
+    Default,
+    /// Zweitgerät, per Klartextname
+    Device(String),
 }
 
-fn open_outputs(extra: Option<&str>) -> Result<Vec<MixerDeviceSink>, String> {
-    let host = cpal::default_host();
-    let main = host.default_output_device().ok_or("Kein Ausgabegerät gefunden")?;
-    let main_name = device_name(&main);
-    let mut devices = vec![main];
-    if let Some(name) = extra.filter(|n| main_name.as_deref() != Some(*n)) {
-        let found = host.output_devices().ok().and_then(|mut l| l.find(|d| device_name(d).as_deref() == Some(name)));
-        devices.push(found.ok_or_else(|| format!("Zweitgerät \"{name}\" nicht gefunden"))?);
+fn targets(mic: bool, monitor: bool, mic_ready: bool, extra: Option<&str>) -> Vec<Dest> {
+    let to_mic = mic && mic_ready;
+    let mut out = vec![];
+    if to_mic {
+        out.push(Dest::RakuMic);
     }
-    devices
-        .into_iter()
-        .map(|d| {
-            let mut sink = DeviceSinkBuilder::from_device(d)
-                .and_then(|b| b.open_stream())
-                .map_err(|e| format!("Soundausgabe: {e}"))?;
-            sink.log_on_drop(false);
-            Ok(sink)
-        })
-        .collect()
+    if monitor || !to_mic {
+        out.push(Dest::Default);
+    }
+    out.extend(extra.map(|e| Dest::Device(e.into())));
+    out
 }
 
-pub fn start_sounds(dir: PathBuf, mut extra: Option<String>, errors: broadcast::Sender<String>) -> Sender<SoundCmd> {
-    let (tx, rx) = channel();
-    std::thread::spawn(move || {
-        let mut outputs: Vec<MixerDeviceSink> = vec![];
-        let mut players: Vec<Player> = vec![];
-        let mut beep: Option<Player> = None;
-        let mut last = Instant::now();
-        loop {
-            match rx.recv_timeout(Duration::from_secs(1)) {
-                Ok(SoundCmd::Play(file)) => {
-                    let res = play(&dir, &file, extra.as_deref(), &mut outputs, &mut players);
-                    if let Err(e) = res {
-                        let _ = errors.send(e);
-                    }
-                    last = Instant::now();
-                }
-                Ok(SoundCmd::Stop) => players.clear(),
-                Ok(SoundCmd::Tone(None)) => {
-                    beep = None;
-                    last = Instant::now();
-                }
-                Ok(SoundCmd::Tone(Some((kind, pitch, level)))) => {
-                    if outputs.is_empty() {
-                        match open_outputs(extra.as_deref()) {
-                            Ok(o) => outputs = o,
-                            Err(e) => drop(errors.send(e)),
-                        }
-                    }
-                    // Nur die Standardausgabe: Das Zweitgerät kann ein Weg zu den anderen sein.
-                    beep = outputs.first().map(|out| {
-                        let p = Player::connect_new(out.mixer());
-                        p.append(ToneSource(tone(kind, pitch, level)));
-                        p
-                    });
-                }
-                Ok(SoundCmd::Device(d)) => {
-                    extra = d;
-                    beep = None;
-                    players.clear();
-                    outputs.clear();
-                }
-                Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => return,
-            }
-            players.retain(|p| !p.empty());
-            // Nach Leerlauf schließen: Ein offener Stream hält den PC wach und
-            // würde einen Wechsel des Standardgeräts nicht mitbekommen.
-            if players.is_empty() && beep.is_none() && last.elapsed() > Duration::from_secs(15) {
-                outputs.clear();
-            }
+/// Ein Strom zum Server; spielt `samples`, bis sie aus sind oder `stop` sich ändert.
+fn stream(sink: Option<String>, channels: u8, rate: u32, samples: Arc<Vec<f32>>, stop: Arc<AtomicU64>, epoch: u64) -> Result<(), String> {
+    let spec = Spec { format: Format::F32le, channels, rate };
+    let s = Simple::new(None, "Raku Deck", Direction::Playback, sink.as_deref(), "Soundboard", &spec, None, None)
+        .map_err(|e| format!("Soundausgabe: {e}"))?;
+    // 20-ms-Happen, damit ein Stopp sofort greift.
+    let chunk = (rate as usize / 50) * channels as usize;
+    for part in samples.chunks(chunk) {
+        if stop.load(SeqCst) != epoch {
+            let _ = s.flush();
+            return Ok(());
         }
-    });
-    tx
+        let bytes: Vec<u8> = part.iter().flat_map(|x| x.to_le_bytes()).collect();
+        s.write(&bytes).map_err(|e| format!("Soundausgabe: {e}"))?;
+    }
+    let _ = s.drain();
+    Ok(())
 }
 
-fn play(
-    dir: &Path,
-    file: &str,
-    extra: Option<&str>,
-    outputs: &mut Vec<MixerDeviceSink>,
-    players: &mut Vec<Player>,
-) -> Result<(), String> {
+fn decode(dir: &Path, file: &str) -> Result<(u8, u32, Vec<f32>), String> {
     // Nur Dateien aus dem Sounds-Ordner, keine Pfade nach außen.
     if !list_sounds(dir).iter().any(|f| f == file) {
         return Err(format!("Sound \"{file}\" nicht gefunden"));
     }
     let data = std::fs::read(dir.join(file)).map_err(|e| e.to_string())?;
-    if outputs.is_empty() {
-        *outputs = open_outputs(extra)?;
+    let source = Decoder::try_from(Cursor::new(data)).map_err(|e| format!("{file}: {e}"))?;
+    let (channels, rate) = (source.channels().get() as u8, source.sample_rate().get());
+    Ok((channels, rate, source.collect()))
+}
+
+struct Sounds {
+    dir: PathBuf,
+    pulse: Option<Pulse>,
+    extra: Option<String>,
+    mic: bool,
+    monitor: bool,
+    /// Zählt Stopps: Ströme mit älterer Nummer hören auf.
+    stops: Arc<AtomicU64>,
+    tones: Arc<AtomicU64>,
+    errors: broadcast::Sender<String>,
+}
+
+impl Sounds {
+    fn sink_for(&self, d: &Dest) -> Result<Option<String>, String> {
+        Ok(match d {
+            Dest::RakuMic => Some(rakumic::SINK.into()),
+            Dest::Default => None,
+            Dest::Device(name) => {
+                let p = self.pulse.as_ref().ok_or("Kein Audio-Server")?;
+                let sinks = p.sinks()?;
+                Some(sinks.into_iter().find(|n| &n.description == name).ok_or_else(|| format!("Zweitgerät \"{name}\" nicht gefunden"))?.name)
+            }
+        })
     }
-    for out in outputs.iter() {
-        let source = Decoder::try_from(Cursor::new(data.clone())).map_err(|e| format!("{file}: {e}"))?;
-        let player = Player::connect_new(out.mixer());
-        player.append(source);
-        players.push(player);
+
+    fn mic_ready(&self) -> bool {
+        self.pulse.as_ref().and_then(|p| p.sources().ok()).is_some_and(|s| s.iter().any(|n| n.name == rakumic::SOURCE))
     }
-    Ok(())
+
+    fn play(&self, file: &str) -> Result<(), String> {
+        let (channels, rate, samples) = decode(&self.dir, file)?;
+        let samples = Arc::new(samples);
+        let mut dests = targets(self.mic, self.monitor, self.mic && self.mic_ready(), self.extra.as_deref());
+        // Ist das Zweitgerät der Standardausgang, nicht doppelt spielen.
+        if let (Some(p), Some(extra)) = (&self.pulse, &self.extra) {
+            let default = p.defaults().ok().map(|d| d.0);
+            let same = p.sinks().ok().and_then(|s| s.into_iter().find(|n| &n.description == extra)).is_some_and(|n| Some(n.name) == default);
+            if same {
+                dests.retain(|d| !matches!(d, Dest::Device(_)));
+            }
+        }
+        let epoch = self.stops.load(SeqCst);
+        for d in dests {
+            let sink = self.sink_for(&d)?;
+            let (samples, stop, errors) = (samples.clone(), self.stops.clone(), self.errors.clone());
+            std::thread::spawn(move || {
+                if let Err(e) = stream(sink, channels, rate, samples, stop, epoch) {
+                    let _ = errors.send(e);
+                }
+            });
+        }
+        Ok(())
+    }
+
+    /// Piep auf dem Standardausgang, bis der nächste Tone-Befehl kommt.
+    fn tone(&self, t: Option<(Tone, u32, f32)>) {
+        let epoch = self.tones.fetch_add(1, SeqCst) + 1;
+        let Some((kind, pitch, level)) = t else { return };
+        let tones = self.tones.clone();
+        std::thread::spawn(move || {
+            let spec = Spec { format: Format::F32le, channels: 1, rate: RATE };
+            let Ok(s) = Simple::new(None, "Raku Deck", Direction::Playback, None, "Piep", &spec, None, None) else { return };
+            let mut wave = tone(kind, pitch, level);
+            while tones.load(SeqCst) == epoch {
+                let bytes: Vec<u8> = (&mut wave).take(RATE as usize / 50).flat_map(|x| x.to_le_bytes()).collect();
+                if s.write(&bytes).is_err() {
+                    return;
+                }
+            }
+            let _ = s.flush();
+        });
+    }
+}
+
+pub fn start_sounds(dir: PathBuf, extra: Option<String>, pulse: Option<Pulse>, routes: (bool, bool), errors: broadcast::Sender<String>) -> Sender<SoundCmd> {
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        let mut s = Sounds {
+            dir,
+            pulse,
+            extra,
+            mic: routes.0,
+            monitor: routes.1,
+            stops: Arc::new(AtomicU64::new(0)),
+            tones: Arc::new(AtomicU64::new(0)),
+            errors,
+        };
+        while let Ok(cmd) = rx.recv() {
+            match cmd {
+                SoundCmd::Play(file) => {
+                    if let Err(e) = s.play(&file) {
+                        let _ = s.errors.send(e);
+                    }
+                }
+                SoundCmd::Stop => drop(s.stops.fetch_add(1, SeqCst)),
+                SoundCmd::Tone(t) => s.tone(t),
+                SoundCmd::Device(d) => {
+                    s.stops.fetch_add(1, SeqCst);
+                    s.extra = d;
+                }
+                SoundCmd::Routes { mic, monitor } => (s.mic, s.monitor) = (mic, monitor),
+            }
+        }
+    });
+    tx
 }
 
 #[cfg(test)]
@@ -433,6 +471,17 @@ mod tests {
         assert!(parse_hotkey("ctrl+quatsch").is_err());
         assert!(parse_hotkey("f25").is_err());
         assert!(parse_hotkey("").is_err());
+    }
+
+    #[test]
+    fn sound_targets() {
+        use Dest::*;
+        assert_eq!(targets(true, true, true, None), [RakuMic, Default]);
+        assert_eq!(targets(true, false, true, None), [RakuMic]);
+        // Raku-Mikrofon fehlt: wenigstens selbst hören
+        assert_eq!(targets(true, false, false, None), [Default]);
+        assert_eq!(targets(false, false, true, Some("X")), [Default, Device("X".into())]);
+        assert_eq!(targets(true, true, true, Some("X")), [RakuMic, Default, Device("X".into())]);
     }
 
     #[test]
@@ -484,13 +533,46 @@ mod tone_tests {
     fn monitor_plays_on_default_output() {
         let errors = broadcast::channel(4).0;
         let mut failed = errors.subscribe();
-        let tx = start_sounds(std::env::temp_dir(), None, errors);
+        let tx = start_sounds(std::env::temp_dir(), None, crate::pulse::connect().ok(), (false, true), errors);
         for _ in 0..3 {
             tx.send(SoundCmd::Tone(Some((Tone::Beep, 1000, 0.002)))).unwrap();
-            std::thread::sleep(Duration::from_millis(300));
+            std::thread::sleep(std::time::Duration::from_millis(300));
             tx.send(SoundCmd::Tone(None)).unwrap();
         }
-        std::thread::sleep(Duration::from_millis(100));
+        std::thread::sleep(std::time::Duration::from_millis(100));
         assert!(failed.try_recv().is_err());
+    }
+
+    #[test]
+    #[ignore = "braucht PipeWire, legt kurz das Raku-Mikrofon an"]
+    fn sound_reaches_raku_mic_only() {
+        let p = crate::pulse::connect().unwrap();
+        crate::rakumic::ensure(&p).unwrap();
+        struct Cleanup(Pulse);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                crate::rakumic::remove(&self.0);
+            }
+        }
+        let _c = Cleanup(p.clone());
+        let dir = std::env::temp_dir().join("raku_sounds_test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let wav = dir.join("ton a.wav");
+        crate::tools::run("ffmpeg", &["-y", "-v", "error", "-f", "lavfi", "-i", "aevalsrc=0.5*sin(2*PI*440*t):d=1:s=44100", &wav.to_string_lossy()]).unwrap();
+        let errors = broadcast::channel(4).0;
+        let mut failed = errors.subscribe();
+        // Nur ins Mikrofon, nicht selbst hören: Der Test bleibt still.
+        let tx = start_sounds(dir, None, Some(p.clone()), (true, false), errors);
+        let peak = p.peak(crate::rakumic::SOURCE, None).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        tx.send(SoundCmd::Play("ton a.wav".into())).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        let heard = peak.level();
+        tx.send(SoundCmd::Stop).unwrap();
+        assert!(failed.try_recv().is_err());
+        assert!(heard > 0.3, "{heard}");
+        tx.send(SoundCmd::Play("../etc/passwd".into())).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert!(failed.try_recv().unwrap().contains("nicht gefunden"));
     }
 }

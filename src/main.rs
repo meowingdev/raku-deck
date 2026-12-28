@@ -274,6 +274,7 @@ struct App {
     censor_tx: censor::Handle,
     monitor_tx: monitor::Handle,
     raku_mic: rakumic::RakuMic,
+    pulse: Option<pulse::Pulse>,
     holds: Mutex<Holds>,
 }
 
@@ -506,7 +507,15 @@ async fn run() -> Result<(), String> {
     let (mixer, meters, icons, obs_state, deck, sounds) = (topic(), topic(), topic(), topic(), topic(), topic());
     let errors = broadcast::channel(16).0;
     audio::publish(&deck, &config.buttons);
-    let sound_tx = actions::start_sounds(sounds_dir.clone(), config.sound_device.clone(), errors.clone());
+    let pulse = match pulse::connect() {
+        Ok(p) => Some(p),
+        Err(e) => {
+            eprintln!("Audio: {e}");
+            None
+        }
+    };
+    let routes = (config.sound_mic, config.sound_monitor);
+    let sound_tx = actions::start_sounds(sounds_dir.clone(), config.sound_device.clone(), pulse.clone(), routes, errors.clone());
     let (devices, settings, censor) = (topic(), topic(), topic());
     publish_settings(&settings, &config.settings);
     let selection = Arc::new(Mutex::new(config.settings.selection()));
@@ -516,13 +525,6 @@ async fn run() -> Result<(), String> {
     let kept: HashMap<String, String> = std::fs::read(dir.join("clips.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     let clips = topic();
     audio::publish(&clips, &kept.keys().collect::<Vec<_>>());
-    let pulse = match pulse::connect() {
-        Ok(p) => Some(p),
-        Err(e) => {
-            eprintln!("Audio: {e}");
-            None
-        }
-    };
     let censor_tx = censor::start(config.settings.censor(), pulse.clone(), censor.clone(), errors.clone());
     let raku_mic = rakumic::RakuMic::new(pulse.clone());
     let app = Arc::new(App {
@@ -545,6 +547,7 @@ async fn run() -> Result<(), String> {
         sound_tx,
         censor_tx,
         raku_mic,
+        pulse,
         holds: Mutex::default(),
         selection,
         devices,
@@ -845,7 +848,7 @@ fn hello(app: &App, local: bool) -> Value {
         "uploadCommand": c.upload_command,
         "links": links,
         "soundDevice": c.sound_device,
-        "soundDevices": actions::sound_devices(),
+        "soundDevices": actions::sound_devices(app.pulse.as_ref()),
     })
 }
 
@@ -970,6 +973,7 @@ fn handle(app: &Arc<App>, msg: ClientMsg, local: bool, me: u64, reply: &tmpsc::U
             save_config(&app.dir, &new)?;
             *c = new;
             drop(c);
+            let _ = app.sound_tx.send(SoundCmd::Routes { mic, monitor });
             apply_mic_route(app);
         }
         ClientMsg::OpenSounds => actions::open(&app.dir.join("sounds").to_string_lossy(), "")?,
