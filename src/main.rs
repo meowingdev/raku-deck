@@ -506,6 +506,17 @@ async fn run() -> Result<(), String> {
     let used = config.buttons.iter().map(|b| b.image.clone()).chain([config.settings.background.clone()]).collect();
     let images_dir = dir.join("images");
 
+    // Zuerst den Port: Läuft Raku Deck schon, darf dieser Start nichts anfassen,
+    // auch nicht das Raku-Mikrofon der laufenden Instanz.
+    let host = std::env::var("RAKU_BIND").unwrap_or_else(|_| "0.0.0.0".into());
+    let listener = tokio::net::TcpListener::bind((host.as_str(), port))
+        .await
+        .map_err(|e| format!("Port {port} nicht verfügbar ({e}). Läuft Raku Deck schon?"))?
+        // Ohne das bündelt TCP kleine Pakete und Fader ruckeln.
+        .tap_io(|s| {
+            let _ = s.set_nodelay(true);
+        });
+
     let topic = || watch::channel::<Arc<str>>("null".into()).0;
     let (mixer, meters, icons, obs_state, deck, sounds) = (topic(), topic(), topic(), topic(), topic(), topic());
     let errors = broadcast::channel(16).0;
@@ -566,6 +577,10 @@ async fn run() -> Result<(), String> {
         deck,
         errors,
     });
+    // Reste eines Absturzes weg, auch wenn das Raku-Mikrofon gerade nicht gewünscht ist.
+    if let Some(p) = &app.pulse {
+        tokio::task::block_in_place(|| rakumic::remove(p));
+    }
     apply_mic_route(&app);
     let quitting = app.clone();
     tokio::spawn(async move {
@@ -605,17 +620,8 @@ async fn run() -> Result<(), String> {
         .route("/ws", get(upgrade))
         .with_state(app);
 
-    let host = std::env::var("RAKU_BIND").unwrap_or_else(|_| "0.0.0.0".into());
-    let listener = tokio::net::TcpListener::bind((host.as_str(), port))
-        .await
-        .map_err(|e| format!("Port {port} nicht verfügbar ({e}). Läuft Raku Deck schon?"))?
-        // Ohne das bündelt TCP kleine Pakete und Fader ruckeln.
-        .tap_io(|s| {
-            let _ = s.set_nodelay(true);
-        });
-
     discovery::start(&host, port);
-    // Erst wenn der Port uns gehört: Ein zweiter Start darf der laufenden Instanz nichts löschen.
+    // Der Port gehört uns (siehe oben): Ein zweiter Start darf der laufenden Instanz nichts löschen.
     images::clean(&images_dir, &used);
     std::thread::spawn(move || convert_old_background(&converting));
 
