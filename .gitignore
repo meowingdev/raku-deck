@@ -1,3 +1,5 @@
 /target
 /android/signing
 /.superpowers
+# Eigene Planungsnotizen, bleiben lokal
+/docs/superpowers

@@ -44,10 +44,10 @@ mod tests {
 
     #[test]
     fn answers_only_the_question() {
-        let a: serde_json::Value = serde_json::from_slice(&answer(ASK, "MEOW-PC", 7270).unwrap()).unwrap();
-        assert_eq!(a, json!({ "app": "raku-deck", "name": "MEOW-PC", "port": 7270 }));
-        assert!(answer(b"hallo", "MEOW-PC", 7270).is_none());
-        assert!(answer(b"", "MEOW-PC", 7270).is_none());
+        let a: serde_json::Value = serde_json::from_slice(&answer(ASK, "MY-PC", 7270).unwrap()).unwrap();
+        assert_eq!(a, json!({ "app": "raku-deck", "name": "MY-PC", "port": 7270 }));
+        assert!(answer(b"hallo", "MY-PC", 7270).is_none());
+        assert!(answer(b"", "MY-PC", 7270).is_none());
     }
 
     #[tokio::test]
