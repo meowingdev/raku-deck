@@ -139,7 +139,7 @@ impl Meter {
             (p.name().to_string_lossy().into_owned(), p.cpu_usage() / cores as f32, p.memory())
         });
         // VPN und Netzwerkkarte zählen dieselben Daten doppelt, deshalb nur die geschäftigste Verbindung.
-        let net = self.nets.iter().map(|(_, n)| [n.received(), n.transmitted()]).max_by_key(|n| n[0] + n[1]);
+        let net = self.nets.values().map(|n| [n.received(), n.transmitted()]).max_by_key(|n| n[0] + n[1]);
         let mut disks: Vec<Disk> = self
             .disks
             .iter()

@@ -249,7 +249,9 @@ impl Pulse {
         self.done(
             move |l, tx| {
                 let mut i = l.ctx.introspect();
-                let cb = Some(Box::new(move |ok| drop(tx.send(ok))) as Box<dyn FnMut(bool)>);
+                let cb = Some(Box::new(move |ok| {
+                    let _ = tx.send(ok);
+                }) as Box<dyn FnMut(bool)>);
                 match &t {
                     Target::Sink(n, c) => drop(i.set_sink_volume_by_name(n, &volumes(*c, v), cb)),
                     Target::Source(n, c) => drop(i.set_source_volume_by_name(n, &volumes(*c, v), cb)),
@@ -265,7 +267,9 @@ impl Pulse {
         self.done(
             move |l, tx| {
                 let mut i = l.ctx.introspect();
-                let cb = Some(Box::new(move |ok| drop(tx.send(ok))) as Box<dyn FnMut(bool)>);
+                let cb = Some(Box::new(move |ok| {
+                    let _ = tx.send(ok);
+                }) as Box<dyn FnMut(bool)>);
                 match &t {
                     Target::Sink(n, _) => drop(i.set_sink_mute_by_name(n, m, cb)),
                     Target::Source(n, _) => drop(i.set_source_mute_by_name(n, m, cb)),
@@ -279,14 +283,18 @@ impl Pulse {
     pub fn load_module(&self, name: &str, args: &str) -> Result<u32, String> {
         let (name, args) = (name.to_string(), args.to_string());
         let index = self.ask(move |l, tx| {
-            l.ctx.introspect().load_module(&name, &args, move |i| drop(tx.send(i)));
+            l.ctx.introspect().load_module(&name, &args, move |i| {
+                let _ = tx.send(i);
+            });
         })?;
         // PA_INVALID_INDEX heißt: Der Server hat das Modul abgelehnt.
         if index == u32::MAX { Err("Audio-Modul ließ sich nicht laden".into()) } else { Ok(index) }
     }
 
     pub fn unload_module(&self, index: u32) -> Result<(), String> {
-        self.done(move |l, tx| drop(l.ctx.introspect().unload_module(index, move |ok| drop(tx.send(ok)))), "Modul entladen")
+        self.done(move |l, tx| drop(l.ctx.introspect().unload_module(index, move |ok| {
+                    let _ = tx.send(ok);
+                })), "Modul entladen")
     }
 
     /// Index, Name und Argumente aller geladenen Module
@@ -308,7 +316,8 @@ impl Pulse {
         let ok = self.ask(move |l, tx| {
             let spec = Spec { format: Format::F32le, channels: 1, rate: 25 };
             let Some(stream) = Stream::new(&mut l.ctx, "Raku Deck Pegel", &spec, None) else {
-                return drop(tx.send(false));
+                let _ = tx.send(false);
+                return;
             };
             let stream = Rc::new(RefCell::new(stream));
             let weak = Rc::downgrade(&stream);
@@ -324,7 +333,7 @@ impl Pulse {
                         PeekResult::Empty => break,
                         PeekResult::Hole(_) => {}
                         PeekResult::Data(d) => {
-                            let peak = d.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]).abs()).fold(0.0, f32::max);
+                            let peak = d.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]).abs()).fold(0.0, f32::max);
                             l2.store(peak.min(1.0).to_bits(), Relaxed);
                         }
                     }

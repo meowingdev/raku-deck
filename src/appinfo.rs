@@ -161,7 +161,7 @@ fn render(data: &[u8], svg: bool) -> Option<Icon> {
 
 fn accent(rgba: &[u8]) -> Option<String> {
     let (mut sum, mut total, mut opaque) = ([0f32; 3], 0f32, 0f32);
-    for p in rgba.chunks_exact(4) {
+    for p in rgba.as_chunks::<4>().0 {
         let a = p[3] as f32 / 255.0;
         let c = [p[0] as f32, p[1] as f32, p[2] as f32];
         let (max, min) = (c[0].max(c[1]).max(c[2]), c[0].min(c[1]).min(c[2]));

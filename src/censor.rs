@@ -70,7 +70,6 @@ enum Status {
     Off,
     NoCable,
     NoMic,
-    Busy,
     Error,
     Running,
 }
@@ -324,7 +323,7 @@ impl Capture {
 impl Input for Capture {
     fn read(&mut self, core: &mut Core) -> Result<usize, Fault> {
         self.pulse.read(&mut self.buf).map_err(|_| no_mic())?;
-        let samples: Vec<f32> = self.buf.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
+        let samples: Vec<f32> = self.buf.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
         core.push(&samples);
         Ok(samples.len())
     }
@@ -505,6 +504,8 @@ impl Core {
     }
 
     /// Die Quelle liefert nichts mehr: Vorrat verwerfen und schweigen.
+    /// Unter Linux blockiert das Lesen stattdessen; der Kern kann es weiter.
+    #[cfg_attr(not(test), allow(dead_code))]
     fn source_lost(&mut self) {
         self.lost = true;
         self.starved = true;
@@ -665,7 +666,6 @@ mod tests {
 
     const RATE: u32 = 44_100;
     const NOLAG: Duration = Duration::ZERO;
-    pub static LOOP: AtomicBool = AtomicBool::new(false);
 
     fn ms(n: u32) -> usize {
         (RATE * n / 1000) as usize
@@ -988,13 +988,13 @@ mod tests {
             let s = libpulse_simple_binding::Simple::new(None, "Raku Test", Direction::Record, Some(&source), "Test", &spec, None, None).unwrap();
             let mut buf = vec![0u8; (secs * 48_000.0) as usize * 2];
             s.read(&mut buf).unwrap();
-            buf.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect()
+            buf.as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes([b[0], b[1]])).collect()
         })
     }
 
     /// Amplitude einer Frequenz je 10-ms-Fenster bei 48 kHz
     fn band48(v: &[i16], hz: f64) -> Vec<f64> {
-        v.chunks_exact(480)
+        v.as_chunks::<480>().0.iter()
             .map(|c| {
                 let (mut a, mut b) = (0.0, 0.0);
                 for (i, &x) in c.iter().enumerate() {

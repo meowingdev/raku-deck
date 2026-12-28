@@ -327,7 +327,7 @@ enum ClientMsg {
     /// Merkplatz belegen: das gerade am PC Kopierte
     Keep { id: String },
     Do { action: Action },
-    EqPreamp { db: f32 },
+    EqPreamp {},
     /// Auspiepen: beim Halten wiederholt mit true, beim Loslassen false
     Censor { down: bool },
     Hide { id: String, hidden: bool },
@@ -865,7 +865,7 @@ fn handle(app: &Arc<App>, msg: ClientMsg, local: bool, me: u64, reply: &tmpsc::U
         ClientMsg::Vol { id, v } => drop(app.audio_tx.send(audio::Cmd::Volume(id, v))),
         ClientMsg::Mute { id, m } => drop(app.audio_tx.send(audio::Cmd::Mute(id, m))),
         // Den Equalizer gibt es unter Linux noch nicht.
-        ClientMsg::EqPreamp { .. } => {}
+        ClientMsg::EqPreamp {} => {}
         ClientMsg::Press { id } => {
             let action = app.config.lock().unwrap().buttons.iter().find(|b| b.id == id).map(|b| b.action.clone());
             match action.ok_or("Diese Taste gibt es nicht mehr")? {

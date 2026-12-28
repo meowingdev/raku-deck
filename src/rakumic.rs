@@ -71,6 +71,7 @@ impl RakuMic {
         RakuMic { pulse, state: Mutex::default() }
     }
 
+    #[cfg(test)]
     pub fn ready(&self) -> bool {
         self.state.lock().unwrap().ready
     }

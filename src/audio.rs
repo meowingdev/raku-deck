@@ -257,11 +257,10 @@ fn run(p: &Pulse, rx: Receiver<Cmd>, select: &Mutex<Selection>, mixer: &Topic, m
         let wanted: Vec<(String, Option<u32>)> = channels.iter().flat_map(|c| c.peaks.iter().cloned()).collect();
         gauges.retain(|k, _| wanted.contains(k));
         for k in wanted {
-            if !gauges.contains_key(&k) {
-                if let Ok(g) = p.peak(&k.0, k.1) {
+            if !gauges.contains_key(&k)
+                && let Ok(g) = p.peak(&k.0, k.1) {
                     gauges.insert(k, g);
                 }
-            }
         }
         let peaks: BTreeMap<&str, f32> = channels
             .iter()
@@ -306,6 +305,7 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(500));
         let ch = scan(&p, &Selection::default()).unwrap();
         let _ = play.kill();
+        let _ = play.wait();
         for c in &ch {
             println!("{} | {} | v={} m={} ströme={}", c.id, c.name, c.v, c.m, c.targets.len());
         }
