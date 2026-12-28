@@ -5,6 +5,7 @@
 const LANGS = { de: "Deutsch", en: "English", tr: "Türkçe", fr: "Français", es: "Español", pl: "Polski", ru: "Русский" };
 const T = {
   // en, tr, fr, es, pl, ru
+  "„{x}“ nicht gefunden": ["“{x}” not found", "“{x}” bulunamadı", "« {x} » introuvable", "No se encontró «{x}»", "Nie znaleziono „{x}”", "«{x}» не найдено"],
   "PC": ["PC", "PC", "PC", "PC", "PC", "ПК"],
   "Standardgerät": ["Default device", "Varsayılan aygıt", "Périphérique par défaut", "Dispositivo predeterminado", "Urządzenie domyślne", "Устройство по умолчанию"],
   "Das Raku-Mikrofon ließ sich nicht anlegen. Läuft PipeWire?": ["The Raku microphone couldn’t be created. Is PipeWire running?", "Raku mikrofonu oluşturulamadı. PipeWire çalışıyor mu?", "Impossible de créer le micro Raku. PipeWire est-il lancé ?", "No se pudo crear el micrófono Raku. ¿Está PipeWire en ejecución?", "Nie udało się utworzyć mikrofonu Raku. Czy PipeWire działa?", "Не удалось создать микрофон Raku. PipeWire запущен?"],

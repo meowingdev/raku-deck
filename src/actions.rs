@@ -230,6 +230,7 @@ fn find_desktop(name: &str) -> Option<PathBuf> {
 
 pub fn open(target: &str, args: &str) -> Result<(), String> {
     use crate::tools::{spawn_detached, spawn_detached_in};
+    let target = &crate::tools::expand(target);
     match open_kind(target) {
         OpenKind::Xdg => spawn_detached("xdg-open", &[target]),
         OpenKind::Desktop => {
